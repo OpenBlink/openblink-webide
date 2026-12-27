@@ -228,6 +228,9 @@ function setupPageLifecycle() {
  * Setup event wiring between modules via EventBus
  */
 function setupEventWiring() {
+  const logBle = (key, params) => UIManager.appendToConsole(t(key, params) || key);
+  const logBleError = (key, error) => logBle(key, { message: ErrorHandler.getErrorMessage(error) });
+
   // UI events → BLE State Machine actions
   EventBus.on("UI:CONNECT_CLICKED", () => {
     BLEStateMachine.connect();
@@ -240,8 +243,7 @@ function setupEventWiring() {
   // UI:BUILD_CLICKED → Compile → Transfer
   EventBus.on("UI:BUILD_CLICKED", async () => {
     if (!BLEStateMachine.isConnected()) {
-      const msg = t("error.notConnected") || "Not connected to device";
-      UIManager.appendToConsole("Error: " + msg);
+      UIManager.appendToConsole(t("error.notConnected") || "Not connected to device");
       return;
     }
 
@@ -303,10 +305,11 @@ function setupEventWiring() {
   // BLE events → UI updates
   EventBus.on("BLE:STATE_CHANGED", ({ to }) => {
     UIManager.updateConnectionStatus(to.toLowerCase());
+    if (to === BLEState.CONNECTING) logBle("status.connecting");
   });
 
   EventBus.on("BLE:CONNECTED", ({ deviceName }) => {
-    UIManager.appendToConsole("Connected to device: " + deviceName);
+    logBle("ble.connected", { deviceName });
     // Refresh known devices asynchronously to avoid blocking connect flow
     UIManager.refreshKnownDevices().catch((err) => {
       Logger.scope("main").warn(
@@ -317,7 +320,7 @@ function setupEventWiring() {
   });
 
   EventBus.on("BLE:DISCONNECTED", () => {
-    UIManager.appendToConsole("Disconnected from device.");
+    logBle("ble.disconnected");
     // Refresh known devices asynchronously to avoid blocking disconnect flow
     UIManager.refreshKnownDevices().catch((err) => {
       Logger.scope("main").warn(
@@ -330,9 +333,9 @@ function setupEventWiring() {
   EventBus.on("BLE:CONNECT_FAILED", ({ error }) => {
     UIManager.updateConnectionStatus(BLEStateMachine.getState().toLowerCase());
     if (error.name === "NotFoundError") {
-      UIManager.appendToConsole("Connection cancelled: No device selected");
+      logBle("ble.cancelled");
     } else {
-      UIManager.appendToConsole(ErrorHandler.getErrorMessage(error));
+      logBleError("ble.connectFailed", error);
     }
   });
 
@@ -350,32 +353,22 @@ function setupEventWiring() {
   });
 
   EventBus.on("BLE:RECONNECTING", ({ attempt, maxAttempts, delay }) => {
-    UIManager.appendToConsole(
-      "Attempting to reconnect (" +
-        attempt +
-        "/" +
-        maxAttempts +
-        ") in " +
-        delay +
-        "ms...",
-    );
+    logBle("ble.reconnecting", { attempt, maxAttempts, delay });
   });
 
   EventBus.on("BLE:RECONNECT_FAILED", () => {
-    UIManager.appendToConsole(
-      "Max reconnection attempts reached. Please reconnect manually.",
-    );
+    logBle("ble.reconnectFailed");
   });
 
   EventBus.on("BLE:CONSOLE_MESSAGE", ({ message }) => {
-    UIManager.appendToConsole(message);
+    UIManager.appendToConsole(message, { verbatim: true });
   });
 
   let lastLoggedProgress = -1;
 
   EventBus.on("BLE:TRANSFER_STARTED", () => {
     lastLoggedProgress = -1;
-    UIManager.appendToConsole("Starting firmware transfer...");
+    logBle("ble.transferStarted");
   });
 
   EventBus.on("BLE:TRANSFER_PROGRESS", ({ sent, total }) => {
@@ -385,26 +378,32 @@ function setupEventWiring() {
       progress !== lastLoggedProgress
     ) {
       lastLoggedProgress = progress;
-      UIManager.appendToConsole(
-        "Transfer progress: " + progress + "% (" + sent + "/" + total + ")",
-      );
+      logBle("ble.transferProgress", { progress, sent, total });
     }
   });
 
   EventBus.on("BLE:TRANSFER_COMPLETE", () => {
-    UIManager.appendToConsole("Firmware transfer complete!");
+    logBle("ble.transferComplete");
   });
 
   EventBus.on("BLE:TRANSFER_FAILED", ({ error }) => {
-    UIManager.appendToConsole("Transfer error: " + error.message);
+    logBleError("ble.transferFailed", error);
   });
 
   EventBus.on("BLE:RESET_SENT", () => {
-    UIManager.appendToConsole("Send [R]eset Complete");
+    logBle("ble.resetSent");
+  });
+
+  EventBus.on("BLE:RESET_FAILED", ({ error }) => {
+    logBleError("ble.resetFailed", error);
   });
 
   EventBus.on("BLE:RELOAD_SENT", () => {
-    UIManager.appendToConsole("Send re[L]oad Complete");
+    logBle("ble.reloadSent");
+  });
+
+  EventBus.on("BLE:RELOAD_FAILED", ({ error }) => {
+    logBleError("ble.reloadFailed", error);
   });
 }
 

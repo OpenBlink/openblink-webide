@@ -283,6 +283,17 @@ select:focus {
   color: var(--text-muted);
 }
 
+.info-banner {
+  background-color: var(--panel-header-bg);
+  border-inline-start: 3px solid #69b9ee;
+  border-radius: var(--border-radius);
+  color: var(--text-color);
+  line-height: 1.5;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
 #compatibility-warning {
   display: none;
   background-color: #fff3cd;

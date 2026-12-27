@@ -1,5 +1,19 @@
 {
   "en": {
+    "ble.connected": "Connected to device: {deviceName}",
+    "ble.disconnected": "Disconnected from device.",
+    "ble.cancelled": "Connection cancelled: No device selected",
+    "ble.connectFailed": "Connection failed: {message}",
+    "ble.reconnecting": "Attempting to reconnect ({attempt}/{maxAttempts}) in {delay} ms…",
+    "ble.reconnectFailed": "Max reconnection attempts reached. Please reconnect manually.",
+    "ble.transferStarted": "Starting bytecode transfer…",
+    "ble.transferProgress": "Transfer progress: {progress}% ({sent}/{total})",
+    "ble.transferComplete": "Bytecode transfer complete!",
+    "ble.transferFailed": "Transfer failed: {message}",
+    "ble.resetSent": "Soft reset command sent.",
+    "ble.resetFailed": "Soft reset failed: {message}",
+    "ble.reloadSent": "Reload command sent.",
+    "ble.reloadFailed": "Reload failed: {message}",
     "app.title": "OpenBlink WebIDE",
     "app.description": "OpenBlink WebIDE is a tool for writing Ruby code and transferring it to OpenBlink devices.",
 
@@ -154,6 +168,20 @@
   },
 
   "zh-CN": {
+    "ble.connected": "已连接设备：{deviceName}",
+    "ble.disconnected": "已断开设备连接。",
+    "ble.cancelled": "已取消连接：未选择设备",
+    "ble.connectFailed": "连接失败：{message}",
+    "ble.reconnecting": "将在 {delay} 毫秒后尝试重新连接（{attempt}/{maxAttempts}）…",
+    "ble.reconnectFailed": "已达到重连次数上限，请手动重新连接。",
+    "ble.transferStarted": "正在传输字节码…",
+    "ble.transferProgress": "传输进度：{progress}%（{sent}/{total}）",
+    "ble.transferComplete": "字节码传输完成！",
+    "ble.transferFailed": "传输失败：{message}",
+    "ble.resetSent": "已发送软重置命令。",
+    "ble.resetFailed": "软重置失败：{message}",
+    "ble.reloadSent": "已发送重新加载命令。",
+    "ble.reloadFailed": "重新加载失败：{message}",
     "app.title": "OpenBlink WebIDE",
     "app.description": "OpenBlink WebIDE 是一个用于编写 Ruby 代码并将其传输到 OpenBlink 设备的工具。",
 
@@ -308,6 +336,20 @@
   },
 
   "zh-TW": {
+    "ble.connected": "已連接裝置：{deviceName}",
+    "ble.disconnected": "已中斷裝置連線。",
+    "ble.cancelled": "已取消連線：未選擇裝置",
+    "ble.connectFailed": "連線失敗：{message}",
+    "ble.reconnecting": "將在 {delay} 毫秒後嘗試重新連線（{attempt}/{maxAttempts}）…",
+    "ble.reconnectFailed": "已達重新連線次數上限，請手動重新連線。",
+    "ble.transferStarted": "正在傳輸位元組碼…",
+    "ble.transferProgress": "傳輸進度：{progress}%（{sent}/{total}）",
+    "ble.transferComplete": "位元組碼傳輸完成！",
+    "ble.transferFailed": "傳輸失敗：{message}",
+    "ble.resetSent": "已傳送軟重設指令。",
+    "ble.resetFailed": "軟重設失敗：{message}",
+    "ble.reloadSent": "已傳送重新載入指令。",
+    "ble.reloadFailed": "重新載入失敗：{message}",
     "app.title": "OpenBlink WebIDE",
     "app.description": "OpenBlink WebIDE 是一個用於編寫 Ruby 程式碼並將其傳輸到 OpenBlink 裝置的工具。",
 
@@ -462,6 +504,20 @@
   },
 
   "ja": {
+    "ble.connected": "デバイスに接続しました：{deviceName}",
+    "ble.disconnected": "デバイスとの接続を解除しました。",
+    "ble.cancelled": "接続をキャンセルしました：デバイスが選択されていません",
+    "ble.connectFailed": "接続に失敗しました：{message}",
+    "ble.reconnecting": "{delay} ミリ秒後に再接続します（{attempt}/{maxAttempts}）…",
+    "ble.reconnectFailed": "再接続の試行上限に達しました。手動で接続し直してください。",
+    "ble.transferStarted": "バイトコードの転送を開始します…",
+    "ble.transferProgress": "転送の進捗：{progress}%（{sent}/{total}）",
+    "ble.transferComplete": "バイトコードの転送が完了しました！",
+    "ble.transferFailed": "転送に失敗しました：{message}",
+    "ble.resetSent": "ソフトリセットコマンドを送信しました。",
+    "ble.resetFailed": "ソフトリセットに失敗しました：{message}",
+    "ble.reloadSent": "再読み込みコマンドを送信しました。",
+    "ble.reloadFailed": "再読み込みに失敗しました：{message}",
     "app.title": "OpenBlink WebIDE",
     "app.description": "OpenBlink WebIDE は、Ruby コードを書いて OpenBlink デバイスに転送するためのツールです。",
 
@@ -616,6 +672,20 @@
   },
 
   "ja-easy": {
+    "ble.connected": "デバイスに つながりました：{deviceName}",
+    "ble.disconnected": "デバイスとの つながりを きりました。",
+    "ble.cancelled": "デバイスを えらばなかったので、つなぐのを やめました。",
+    "ble.connectFailed": "つなぐことが できませんでした：{message}",
+    "ble.reconnecting": "{delay} ミリびょう あとに、もういちど つなぎます（{attempt}/{maxAttempts}）…",
+    "ble.reconnectFailed": "もう じどうで つなぐことが できません。じぶんで つなぎなおして ください。",
+    "ble.transferStarted": "プログラムを おくりはじめます…",
+    "ble.transferProgress": "プログラムを {progress}% おくりました（{sent}/{total}）。",
+    "ble.transferComplete": "プログラムを おくりおわりました！",
+    "ble.transferFailed": "おくることが できませんでした：{message}",
+    "ble.resetSent": "リセットの めいれいを おくりました。",
+    "ble.resetFailed": "リセットの めいれいを おくれませんでした：{message}",
+    "ble.reloadSent": "よみなおす めいれいを おくりました。",
+    "ble.reloadFailed": "よみなおす めいれいを おくれませんでした：{message}",
     "app.title": "🌟 オープンブリンク",
     "app.description": "オープンブリンクは、プログラムを かいて、デバイスに おくる どうぐです。",
 
