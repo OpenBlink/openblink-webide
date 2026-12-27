@@ -2911,9 +2911,10 @@
           try {
             await initializeWorker();
             return;
-          } catch {
-            await initializeWorker();
-            return;
+          } catch (error) {
+            appendCompilerOutput(
+              "Compiler worker unavailable (" + error.message + "); compiling on the main thread."
+            );
           }
         }
         await initializeInPageRuntime();

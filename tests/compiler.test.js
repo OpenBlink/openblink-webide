@@ -2,6 +2,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 let workers;
 let Compiler;
+const fallback = vi.hoisted(() => ({
+  module: { ready: true },
+  factory: vi.fn(),
+  compile: vi.fn(),
+}));
+
+vi.mock("../src/app/mrbc-runtime.js", () => ({
+  loadMrbcFactory: async () => fallback.factory,
+  isRuntimeReady: (module) => module === fallback.module,
+  compileSource: fallback.compile,
+}));
 
 class FakeWorker extends EventTarget {
   postMessage = vi.fn();
@@ -21,6 +32,9 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.resetModules();
   workers = [];
+  fallback.factory.mockReset().mockResolvedValue(fallback.module);
+  fallback.compile.mockReset().mockReturnValue({ success: true, bytecode: Uint8Array.of(1) });
+  vi.stubGlobal("window", { location: { href: "https://example.test/" } });
   vi.stubGlobal("Worker", FakeWorker);
   ({ Compiler } = await import("../src/app/compiler.js"));
 });
@@ -30,15 +44,26 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("bounds startup, terminates the stalled worker and retries with a fresh one", async () => {
+it("bounds startup, terminates the stalled worker and falls back", async () => {
   const ready = Compiler.initialize();
   await vi.advanceTimersByTimeAsync(30000);
   expect(workers[0].terminate).toHaveBeenCalledOnce();
-  expect(workers).toHaveLength(2);
+  expect(workers).toHaveLength(1);
   workers[0].message({ type: "ready" });
-  workers[1].message({ type: "ready" });
   await ready;
+  expect(fallback.factory).toHaveBeenCalledOnce();
+  await expect(Compiler.compile("")).resolves.toMatchObject({ success: true });
+  expect(fallback.compile).toHaveBeenCalledWith(fallback.module, "");
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("compiles in-page when Worker construction is blocked", async () => {
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new DOMException("Worker blocked", "SecurityError"); }
+  });
+  await expect(Compiler.compile("puts 42")).resolves.toMatchObject({ success: true });
+  expect(fallback.factory).toHaveBeenCalledOnce();
+  expect(fallback.compile).toHaveBeenCalledWith(fallback.module, "puts 42");
 });
 
 it("bounds compile, fails affected callers and recovers on a fresh worker", async () => {
