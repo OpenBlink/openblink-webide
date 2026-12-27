@@ -11,11 +11,14 @@ it("defines the same keys in all five locales and localizes connection and histo
   expect(Object.keys(translations).sort()).toEqual(I18n.getSupportedLanguages().slice().sort());
   expect(keys).toEqual(expect.arrayContaining([
     "status.unavailable", "history.title", "history.empty", "build.buildAndBlink", "device.noKnownDevices",
+    "simulator.ready", "simulator.executionStart", "simulator.executionEnd", "simulator.matrix",
+    "simulator.truncated", "simulator.statsWhenIdle", "history.clear", "history.confirmClear",
+    "editor.filenameLabel", "editor.codeLabel", "editor.confirmDiscard",
   ]));
   for (const locale of Object.values(translations)) {
     expect(Object.keys(locale).sort()).toEqual(keys);
     for (const key of keys) {
-      if (key.startsWith("history.") || key === "status.unavailable" ||
+      if (key.startsWith("history.") || key.startsWith("simulator.") || key === "status.unavailable" ||
           key === "build.buildAndBlink" || key === "device.noKnownDevices") {
         expect(locale[key].trim(), key).not.toBe("");
       }
@@ -24,8 +27,12 @@ it("defines the same keys in all five locales and localizes connection and histo
 });
 
 it("preserves Chinese region tags and handles denied storage on init and locale changes", async () => {
+  const accessibleLabels = ["editor.filenameLabel", "editor.codeLabel"].map((key) => ({
+    getAttribute: () => key,
+    setAttribute: vi.fn(),
+  }));
   const document = Object.assign(new EventTarget(), {
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) => selector === "[data-i18n-aria-label]" ? accessibleLabels : [],
     getElementById: () => null,
     documentElement: {},
   });
@@ -43,6 +50,10 @@ it("preserves Chinese region tags and handles denied storage on init and locale 
   for (const [locale, tag] of [["ja-easy", "ja"], ["zh-CN", "zh-CN"], ["zh-TW", "zh-TW"], ["en", "en"]]) {
     expect(I18n.setLanguage(locale)).toBe(true);
     expect(document.documentElement.lang).toBe(tag);
+    for (const element of accessibleLabels) {
+      expect(element.setAttribute).toHaveBeenLastCalledWith("aria-label", translations[locale][element.getAttribute()]);
+    }
+    expect(I18n.t("simulator.executionEnd", { code: 2 })).toContain("2");
   }
   expect(I18n.setLanguage("invalid")).toBe(false);
   expect(changes).toHaveBeenCalledTimes(4);

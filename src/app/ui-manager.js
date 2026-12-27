@@ -328,6 +328,9 @@ export const UIManager = (function () {
       saveFileButton = document.getElementById("save-file");
       slotSelector = document.getElementById("slot-selector");
       boardSelector = document.getElementById("board-selector");
+      document.getElementById("clear-console")?.addEventListener("click", () => {
+        document.getElementById("consoleOutput")?.replaceChildren();
+      });
 
       this.updateConnectionStatus("disconnected");
 

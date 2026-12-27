@@ -117,3 +117,25 @@ it("persists the newest checkpoints that fit without trimming in-memory history"
   expect(editor.state.doc).toBe("recent");
   expect(report).toHaveBeenLastCalledWith("history.restoredSnapshot");
 });
+
+it("clears history only after confirmation and does not prompt when empty", () => {
+  const setItem = vi.fn();
+  vi.stubGlobal("sessionStorage", {
+    getItem: () => JSON.stringify({ version: 2, items: [
+      { id: "base", code: "puts 42", timestamp: 1, metadata: { slot: 1 } },
+    ] }),
+    setItem,
+  });
+  HistoryManager.initialize();
+  confirmDiscard.mockReturnValueOnce(false);
+  HistoryManager.clearHistory();
+  expect(confirmDiscard).toHaveBeenLastCalledWith("history.confirmClear");
+  expect(HistoryManager.getHistory()).toHaveLength(1);
+  expect(setItem).not.toHaveBeenCalled();
+  HistoryManager.clearHistory();
+  expect(HistoryManager.getHistory()).toEqual([]);
+  expect(setItem).toHaveBeenCalledWith("openblink_history", '{"version":2,"items":[]}');
+  expect(report).toHaveBeenCalledWith("history.cleared");
+  HistoryManager.clearHistory();
+  expect(confirmDiscard).toHaveBeenCalledTimes(2);
+});

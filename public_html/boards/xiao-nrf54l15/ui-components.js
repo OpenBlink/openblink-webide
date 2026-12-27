@@ -18,7 +18,9 @@ function createBoardUI(container, config) {
 
   const title = document.createElement("div");
   title.className = "simulator-board-title";
-  title.textContent = `${config.ui.matrixWidth}x${config.ui.matrixHeight} RGB MATRIX for ${config.name}`;
+  const { matrixWidth: width, matrixHeight: height } = config.ui;
+  title.textContent = t("simulator.matrix", { width, height, board: config.name }) ||
+    `${width}x${height} RGB MATRIX for ${config.name}`;
   container.appendChild(title);
 
   const dotContainer = document.createElement("div");

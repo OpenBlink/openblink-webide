@@ -4,11 +4,12 @@ const createVM = vi.hoisted(() => vi.fn());
 vi.mock("../public_html/mrubyc/mrubyc.js", () => ({ default: createVM }));
 
 afterEach(() => {
+  vi.resetModules();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-it("flushes a trailing batch while the VM is quiet and cancels the timer on completion", async () => {
+async function startFakeVM() {
   vi.useFakeTimers();
   let handleMessage;
   let hooks;
@@ -33,6 +34,11 @@ it("flushes a trailing batch while the VM is quiet and cancels the timer on comp
     type: "init", apiUrl: "data:text/javascript,export function definePixelsAPI(){}",
   } });
   const run = handleMessage({ data: { type: "run", bytecode: Uint8Array.of(1) } });
+  return { run, finish, hooks, postMessage };
+}
+
+it("flushes a trailing batch while the VM is quiet and cancels the timer on completion", async () => {
+  const { run, finish, hooks, postMessage } = await startFakeVM();
   hooks.mrubycOutput("first");
   hooks.mrubycError("last");
   expect(postMessage).toHaveBeenLastCalledWith({
@@ -50,4 +56,23 @@ it("flushes a trailing batch while the VM is quiet and cancels the timer on comp
     [{ type: "done", code: 0 }],
   ]);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("flags a fast burst that drops output, without flagging later batches", async () => {
+  const { run, finish, hooks, postMessage } = await startFakeVM();
+  for (let index = 0; index < 550; index++) hooks.mrubycOutput(String(index));
+
+  await vi.advanceTimersByTimeAsync(32);
+  const [{ events, truncated }] = postMessage.mock.lastCall;
+  expect(truncated).toBe(true);
+  expect(events).toHaveLength(449);
+  expect(events[0].text).toBe("101");
+  expect(events.at(-1).text).toBe("549");
+
+  hooks.mrubycError("after burst");
+  finish(0);
+  await run;
+  expect(postMessage.mock.calls.at(-2)).toEqual([
+    { type: "events", events: [{ type: "stderr", text: "after burst" }] },
+  ]);
 });

@@ -14,6 +14,7 @@
 
 .history-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   margin-bottom: 12px;
@@ -27,6 +28,11 @@
   font-size: 14px;
   color: var(--text-color);
   flex-shrink: 0;
+}
+
+.history-clear-btn {
+  font-size: 11px;
+  padding: 3px 8px;
 }
 
 .storage-bar-container {
