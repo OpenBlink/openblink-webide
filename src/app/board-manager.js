@@ -49,12 +49,15 @@ export const BoardManager = (function () {
 
     const localizedPath = `boards/${boardName}/reference${suffix}`;
 
-    let content = await fetchText(localizedPath);
-    if (!content && suffix !== ".md") {
-      content = await fetchText(`boards/${boardName}/reference.md`);
+    const content = await fetchText(localizedPath);
+    if (content || suffix === ".md") {
+      return { content, englishFallback: false };
     }
 
-    return content;
+    return {
+      content: await fetchText(`boards/${boardName}/reference.md`),
+      englishFallback: true,
+    };
   }
 
   return {
@@ -64,10 +67,9 @@ export const BoardManager = (function () {
       // Fetch all board assets in parallel; Promise.all preserves boardList order.
       const loaded = await Promise.all(
         boardList.map(async (boardName) => {
-          const [config, sampleCode, reference] = await Promise.all([
+          const [config, sampleCode] = await Promise.all([
             fetchJSON(`boards/${boardName}/config.json`),
             fetchText(`boards/${boardName}/sample.rb`),
-            fetchLocalizedReference(boardName),
           ]);
           if (!config) return null;
           return {
@@ -76,7 +78,6 @@ export const BoardManager = (function () {
             manufacturer: config.manufacturer,
             description: config.description,
             sampleCode: sampleCode || "",
-            reference: reference || "",
             simulator: config.simulator || null,
           };
         }),
@@ -104,7 +105,7 @@ export const BoardManager = (function () {
         }
 
         // Update reference panel for initial board load
-        this.updateReferencePanel(currentBoard);
+        void this.updateReferencePanel(currentBoard);
 
         // Update simulator button state for initial board
         UIManager.updateSimulatorButton(currentBoard);
@@ -156,7 +157,7 @@ export const BoardManager = (function () {
           ? I18n.t("message.boardSwitched", { boardName: board.displayName })
           : `Switched to board: ${board.displayName}`;
       UIManager.appendToConsole(switchMsg);
-      await this.updateReferencePanel(board);
+      void this.updateReferencePanel(board);
 
       return true;
     },
@@ -170,20 +171,22 @@ export const BoardManager = (function () {
       if (!referenceContent || !board) return;
 
       const generation = ++referenceGeneration;
-      const localizedReference = await fetchLocalizedReference(board.name);
+      referenceContent.textContent = I18n.t("reference.loading") || "Loading reference…";
+      const { content, englishFallback } = await fetchLocalizedReference(board.name);
       if (generation !== referenceGeneration || board !== currentBoard) return;
 
-      if (localizedReference) {
-        referenceContent.innerHTML = this.parseMarkdown(localizedReference);
-      } else if (board.reference) {
-        referenceContent.innerHTML = this.parseMarkdown(board.reference);
+      if (content && englishFallback) {
+        const label = document.createElement("p");
+        label.textContent = I18n.t("reference.englishFallback") || "Showing the English reference.";
+        const reference = document.createElement("div");
+        reference.lang = "en";
+        reference.innerHTML = this.parseMarkdown(content);
+        referenceContent.replaceChildren(label, reference);
+      } else if (content) {
+        referenceContent.innerHTML = this.parseMarkdown(content);
       } else {
-        const noDocMsg =
-          typeof I18n !== "undefined"
-            ? I18n.t("reference.noDoc")
-            : "No reference documentation available for this board.";
-        referenceContent.innerHTML =
-          "<p>" + Utils.escapeHtml(noDocMsg) + "</p>";
+        referenceContent.textContent =
+          I18n.t("reference.noDoc") || "No reference documentation available for this board.";
       }
     },
 

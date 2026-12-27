@@ -1,6 +1,6 @@
 # XIAO nRF54L15 関数リファレンス
 
-## 6x10 RGB MATRIX for XIAO
+## XIAO 用 6×10 RGB マトリクス
 
 ### PIXELS.set(index, r, g, b)
 

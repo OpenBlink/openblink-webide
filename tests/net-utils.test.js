@@ -33,3 +33,23 @@ it("returns a parsed response and removes the timer on success", async () => {
   await expect(NetUtils.fetchWithRetry("/ok", { parseAs: "json" })).resolves.toEqual(body);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each([400, 403, 404])("does not retry permanent HTTP %s responses", async (status) => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => ({ ok: false, status }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(NetUtils.fetchWithRetry("/missing")).resolves.toBeNull();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([408, 429, 503])("retries transient HTTP %s responses", async (status) => {
+  vi.useFakeTimers();
+  const response = { ok: true };
+  const fetch = vi.fn().mockResolvedValueOnce({ ok: false, status }).mockResolvedValueOnce(response);
+  vi.stubGlobal("fetch", fetch);
+  const result = NetUtils.fetchWithRetry("/transient");
+  await vi.runAllTimersAsync();
+  await expect(result).resolves.toBe(response);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

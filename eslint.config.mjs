@@ -105,6 +105,12 @@ export default [
     },
   },
   {
+    files: ["scripts/**/*.mjs"],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+  {
     files: ["src/codemirror/**/*.mjs"],
     languageOptions: {
       ecmaVersion: 2022,

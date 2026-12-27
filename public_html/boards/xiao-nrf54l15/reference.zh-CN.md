@@ -1,6 +1,6 @@
 # XIAO nRF54L15 函数参考
 
-## 6x10 RGB MATRIX for XIAO
+## XIAO 的 6×10 RGB 矩阵
 
 ### PIXELS.set(index, r, g, b)
 

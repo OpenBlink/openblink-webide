@@ -14,6 +14,7 @@
     "lint:static": "node scripts/validate-static-assets.js",
     "check-version": "node scripts/check-version.js",
     "test": "vitest run",
+    "test:e2e": "node scripts/e2e-smoke.mjs",
     "test:watch": "vitest",
     "build": "node esbuild.config.mjs",
     "dev": "node esbuild.config.mjs --watch"

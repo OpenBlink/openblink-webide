@@ -30,52 +30,34 @@ window.t = t;
 // Track if initializeApp has been called to prevent duplicate initialization
 let isInitialized = false;
 
-function checkBrowserCompatibility() {
-  function canAccessStorage(name) {
-    try {
-      return Boolean(window[name]);
-    } catch {
-      return false;
-    }
-  }
-
-  const features = {
-    webAssembly: typeof WebAssembly !== "undefined",
-    localStorage: canAccessStorage("localStorage"),
-    sessionStorage: canAccessStorage("sessionStorage"),
-  };
-
-  const missingFeatures = Object.entries(features)
-    .filter(([_, supported]) => !supported)
-    .map(([name, _]) => name);
-
-  if (missingFeatures.length > 0) {
-    showCompatibilityWarning(missingFeatures);
+function canAccessStorage(name) {
+  try {
+    return Boolean(window[name]);
+  } catch {
+    return false;
   }
 }
 
-function showCompatibilityWarning(missingFeatures) {
+function checkBrowserCompatibility() {
+  if (typeof WebAssembly === "undefined") {
+    showCompatibilityWarning();
+  }
+
+  const history = document.getElementById("storage-history-notice");
+  const preferences = document.getElementById("storage-preferences-notice");
+  const notice = document.getElementById("storage-notice");
+  if (history && preferences && notice) {
+    history.hidden = canAccessStorage("sessionStorage");
+    preferences.hidden = canAccessStorage("localStorage");
+    notice.hidden = history.hidden && preferences.hidden;
+    notice.querySelector('[data-i18n="storage.editorAvailable"]').hidden =
+      typeof WebAssembly === "undefined";
+  }
+}
+
+function showCompatibilityWarning() {
   const warningDiv = document.getElementById("compatibility-warning");
   if (!warningDiv) return;
-
-  const featureKeyMap = {
-    webAssembly: "compatibility.feature.webAssembly",
-    localStorage: "compatibility.feature.localStorage",
-    sessionStorage: "compatibility.feature.sessionStorage",
-  };
-
-  const fallbackNames = {
-    webAssembly: "WebAssembly",
-    localStorage: "Local Storage",
-    sessionStorage: "Session Storage",
-  };
-
-  const missingNames = missingFeatures.map((f) => {
-    const translated = t(featureKeyMap[f]);
-    return translated && translated !== featureKeyMap[f]
-      ? translated
-      : fallbackNames[f] || f;
-  });
 
   const warningTitle =
     t("compatibility.warning.title") || "Browser Compatibility Warning";
@@ -91,7 +73,7 @@ function showCompatibilityWarning(missingFeatures) {
       <strong>${Utils.escapeHtml(warningTitle)}</strong>
       <p>${Utils.escapeHtml(warningMessage)}</p>
       <ul>
-        ${missingNames.map((name) => `<li>${Utils.escapeHtml(name)}</li>`).join("")}
+        <li>${Utils.escapeHtml(t("compatibility.feature.webAssembly") || "WebAssembly")}</li>
       </ul>
       <p>${Utils.escapeHtml(warningSuggestion)}</p>
     </div>
