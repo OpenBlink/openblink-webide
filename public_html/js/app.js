@@ -2489,17 +2489,21 @@
         history = [];
       }
     }
-    function serializeHistory() {
-      return JSON.stringify({ version: STORAGE_VERSION, items: history });
-    }
     function saveHistory() {
-      try {
-        sessionStorage.setItem(STORAGE_KEY, serializeHistory());
-        return true;
-      } catch (e) {
-        log.error("Failed to save history:", e);
-        UIManager.appendToConsole(t("history.saveFailed"));
-        return false;
+      const items = history.slice();
+      for (; ; ) {
+        try {
+          sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, items }));
+          return true;
+        } catch (e) {
+          if (e.name === "QuotaExceededError" && items.length > 1) {
+            items.shift();
+            continue;
+          }
+          log.error("Failed to save history:", e);
+          UIManager.appendToConsole(t("history.saveFailed"));
+          return false;
+        }
       }
     }
     function formatTimestamp(timestamp) {

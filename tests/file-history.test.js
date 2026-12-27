@@ -92,3 +92,23 @@ it("preserves valid history after quota failure and logs only successful restore
   expect(editor.state.doc).toBe("previous");
   expect(report).toHaveBeenCalledWith("history.restoredBefore");
 });
+
+it("persists the newest checkpoints that fit without trimming in-memory history", () => {
+  let stored = JSON.stringify({ version: 2, items: [
+    { id: "old", code: "old", timestamp: 1, metadata: { slot: 1 } },
+    { id: "recent", code: "recent", timestamp: 2, metadata: { slot: 2 } },
+  ] });
+  vi.stubGlobal("sessionStorage", {
+    getItem: () => stored,
+    setItem: (_, value) => {
+      if (JSON.parse(value).items.length > 2) throw new DOMException("Full", "QuotaExceededError");
+      stored = value;
+    },
+  });
+  HistoryManager.initialize();
+  const newest = HistoryManager.createCheckpoint("newest", { slot: 1 });
+  expect(HistoryManager.getHistory().map(({ id }) => id)).toEqual(["old", "recent", newest]);
+  expect(report).not.toHaveBeenCalled();
+  HistoryManager.initialize();
+  expect(HistoryManager.getHistory().map(({ id }) => id)).toEqual(["recent", newest]);
+});
