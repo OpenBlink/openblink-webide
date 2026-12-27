@@ -324,6 +324,10 @@
           element.title = translation;
         }
       });
+      document.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
+        const translation = getTranslation(element.getAttribute("data-i18n-aria-label"));
+        if (translation) element.setAttribute("aria-label", translation);
+      });
       document.documentElement.lang = currentLanguage === "ja-easy" ? "ja" : currentLanguage;
     }
     function getTranslation(key) {
@@ -1559,7 +1563,7 @@
       },
       checkUnsavedChanges: function() {
         if (isDirty) {
-          return confirm("You have unsaved changes. Do you want to continue?");
+          return confirm(t("editor.confirmDiscard") || "You have unsaved changes. Do you want to continue?");
         }
         return true;
       },
@@ -2052,6 +2056,9 @@
         saveFileButton = document.getElementById("save-file");
         slotSelector = document.getElementById("slot-selector");
         boardSelector = document.getElementById("board-selector");
+        document.getElementById("clear-console")?.addEventListener("click", () => {
+          document.getElementById("consoleOutput")?.replaceChildren();
+        });
         this.updateConnectionStatus("disconnected");
         if (connectButton) {
           connectButton.addEventListener("click", () => {
@@ -2590,8 +2597,16 @@
     function renderHistory() {
       const panel = document.getElementById("history-panel");
       if (!panel) return;
-      panel.innerHTML = `<div class="history-header"><div class="history-title">${Utils.escapeHtml(t("history.title"))}</div>
-      ${renderStorageBar()}</div>`;
+      const restoreClearFocus = document.activeElement === panel.querySelector(".history-clear-btn");
+      panel.innerHTML = `<div class="history-header"><h2 class="history-title" tabindex="-1">${Utils.escapeHtml(t("history.title"))}</h2>
+      ${renderStorageBar()}<button type="button" class="history-clear-btn secondary"></button></div>`;
+      const clearButton = panel.querySelector(".history-clear-btn");
+      clearButton.textContent = t("history.clear") || "Clear history";
+      clearButton.disabled = history.length === 0;
+      clearButton.addEventListener("click", () => {
+        HistoryManager.clearHistory();
+      });
+      if (restoreClearFocus && clearButton.disabled) panel.querySelector(".history-title").focus();
       const list = document.createElement("div");
       panel.appendChild(list);
       if (history.length === 0) {
@@ -2680,6 +2695,7 @@
         }));
       },
       clearHistory: function() {
+        if (history.length === 0 || !confirm(t("history.confirmClear") || "Clear all build history?")) return;
         history = [];
         saveHistory();
         renderHistory();

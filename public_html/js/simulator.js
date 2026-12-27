@@ -16,9 +16,20 @@ const Simulator = (function () {
   let busy = false;
   let returnFocus;
 
+  function label(key, fallback, params) {
+    return t("simulator." + key, params) || fallback;
+  }
+
+  function appendMarker(key, fallback, params) {
+    appendOutput("\n--- " + label(key, fallback, params) + " ---\n", "info");
+  }
+
   function appendOutput(text, className) {
     const output = panel.querySelector("#simulator-output");
     const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [];
+    if (output.childElementCount + lines.length > MAX_OUTPUT_LINES) {
+      panel.querySelector("#simulator-truncated").hidden = false;
+    }
     const fragment = document.createDocumentFragment();
     for (const line of lines.slice(-MAX_OUTPUT_LINES)) {
       const span = document.createElement("span");
@@ -33,12 +44,21 @@ const Simulator = (function () {
     output.scrollTop = output.scrollHeight;
   }
 
-  function setStatus(status, text) {
+  function setStatus(status, text, summary = "") {
     panel.querySelector(".simulator-status-indicator").className =
       "simulator-status-indicator " + status;
     panel.querySelector("#simulator-status-text").textContent = text;
-    panel.querySelector("#simulator-stop").disabled = !busy;
-    panel.querySelector("#simulator-show-stats").disabled = busy || !ready;
+    panel.querySelector("#simulator-announcement").textContent = summary;
+    const stopButton = panel.querySelector("#simulator-stop");
+    const statsButton = panel.querySelector("#simulator-show-stats");
+    if ((!busy && document.activeElement === stopButton) ||
+        ((busy || !ready) && document.activeElement === statsButton)) {
+      panel.querySelector("#simulator-close").focus();
+    }
+    stopButton.disabled = !busy;
+    statsButton.disabled = busy || !ready;
+    statsButton.title = statsButton.disabled
+      ? label("statsWhenIdle", "VM statistics are available after execution finishes.") : "";
     UIManager.updateSimulatorButton(BoardManager.getCurrentBoard());
   }
 
@@ -56,7 +76,7 @@ const Simulator = (function () {
   function fail(message) {
     terminateWorker();
     appendOutput("[ERROR] " + message + "\n", "error");
-    setStatus("error", message);
+    setStatus("error", message, message);
   }
 
   function handleEvents(events) {
@@ -77,7 +97,7 @@ const Simulator = (function () {
         worker = candidate;
         const isCurrent = () => activeGeneration === generation && worker === candidate;
         const transportFailed = (event) => {
-          if (isCurrent()) fail(event.message || "Simulator Worker communication failed.");
+          if (isCurrent()) fail(event.message || label("transportFailed", "Simulator Worker communication failed."));
         };
         candidate.addEventListener("error", transportFailed);
         candidate.addEventListener("messageerror", transportFailed);
@@ -88,26 +108,30 @@ const Simulator = (function () {
               clearTimeout(startupTimer);
               ready = true;
               busy = false;
-              setStatus("ready", "Simulator ready");
+              setStatus("ready", label("ready", "Simulator ready"));
               settleStartup?.(true);
               settleStartup = null;
               break;
             case "events":
               handleEvents(data.events);
               break;
-            case "done":
+            case "done": {
               busy = false;
-              appendOutput("\n--- Execution End (return: " + data.code + ") ---\n", "info");
+              const params = { code: data.code };
+              const error = label("runtimeError", "Program returned non-zero: " + data.code, params);
+              appendMarker("executionEnd", "Execution End (return: " + data.code + ")", params);
               setStatus(data.code === 0 ? "ready" : "error",
-                data.code === 0 ? "Simulator ready" : "Program returned non-zero: " + data.code);
+                data.code === 0 ? label("ready", "Simulator ready") : error,
+                data.code === 0 ? label("completed", "Simulation finished") : error);
               break;
+            }
             case "fatal":
               fail(data.message);
               break;
           }
         });
         startupTimer = setTimeout(() => {
-          if (isCurrent()) fail("Simulator Worker startup timed out.");
+          if (isCurrent()) fail(label("startupTimeout", "Simulator Worker startup timed out."));
         }, STARTUP_TIMEOUT);
         const apiUrl = new URL(`boards/${boardName}/api-definitions.js`, document.baseURI).href;
         candidate.postMessage({ type: "init", apiUrl });
@@ -131,10 +155,11 @@ const Simulator = (function () {
           <button type="button" id="simulator-close" class="simulator-close-btn" autofocus></button>
         </div>
       </div>
-      <div class="simulator-status" aria-live="polite">
+      <div class="simulator-status">
         <div class="simulator-status-indicator"></div>
         <span id="simulator-status-text"></span>
       </div>
+      <div id="simulator-announcement" class="simulator-visually-hidden" aria-live="polite" aria-atomic="true"></div>
       <div id="simulator-board-ui" class="simulator-board-ui"></div>
       <div class="simulator-console">
         <div class="simulator-console-header">
@@ -144,17 +169,28 @@ const Simulator = (function () {
             <button type="button" id="simulator-show-stats" class="simulator-stats-btn"></button>
           </div>
         </div>
+        <p id="simulator-truncated" class="simulator-truncated" hidden></p>
         <div id="simulator-output" class="simulator-output" tabindex="0"></div>
       </div>`;
     dialog.querySelector("#simulator-stop").addEventListener("click", stop);
     dialog.querySelector("#simulator-close").addEventListener("click", hide);
     dialog.querySelector("#simulator-clear").addEventListener("click", () => {
       dialog.querySelector("#simulator-output").replaceChildren();
+      dialog.querySelector("#simulator-truncated").hidden = true;
     });
     dialog.querySelector("#simulator-show-stats").addEventListener("click", showVMStatistics);
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       hide();
+    });
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const controls = [...dialog.querySelectorAll("button:not(:disabled), [tabindex='0']")];
+      const index = controls.indexOf(document.activeElement);
+      if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+        event.preventDefault();
+        controls[event.shiftKey ? controls.length - 1 : 0]?.focus();
+      }
     });
     document.body.appendChild(dialog);
     return dialog;
@@ -168,6 +204,7 @@ const Simulator = (function () {
       ["#simulator-close", "close", "Close"],
       ["#simulator-clear", "clear", "Clear"],
       ["#simulator-show-stats", "showVMStatistics", "Show VM Statistics"],
+      ["#simulator-truncated", "truncated", "Older output was truncated (500-line limit)."],
     ];
     for (const [selector, key, fallback] of labels) {
       panel.querySelector(selector).textContent = t("simulator." + key) || fallback;
@@ -178,11 +215,10 @@ const Simulator = (function () {
   }
 
   function stop() {
-    const moveFocus = document.activeElement === panel.querySelector("#simulator-stop");
     terminateWorker();
     boardLoader.cleanupBoard(null);
-    setStatus("stopped", t("simulator.stopped") || "Stopped");
-    if (moveFocus) panel.querySelector("#simulator-close").focus();
+    const stopped = label("stopped", "Stopped");
+    setStatus("stopped", stopped, stopped);
   }
 
   function hide() {
@@ -197,7 +233,7 @@ const Simulator = (function () {
 
   function showVMStatistics() {
     if (!ready || busy) return;
-    appendOutput("\n--- VM Statistics ---\n", "info");
+    appendMarker("statsHeading", "VM Statistics");
     worker.postMessage({ type: "stats" });
   }
 
@@ -224,12 +260,12 @@ const Simulator = (function () {
       translatePanel();
       panel.querySelector("#simulator-close").focus();
       busy = true;
-      setStatus("loading", "Loading simulator...");
+      setStatus("loading", label("loading", "Loading simulator..."));
       boardLoader.registerBoard({ id: boardName, path: `boards/${boardName}` });
       const boardReady = await boardLoader.switchBoard(boardName, boardUI);
       if (activeGeneration !== generation) return false;
       if (!boardReady) {
-        fail("Failed to load simulator board: " + boardName);
+        fail(label("boardFailed", "Failed to load simulator board: " + boardName, { board: boardName }));
         return false;
       }
       return startWorker(boardName, activeGeneration);
@@ -239,19 +275,20 @@ const Simulator = (function () {
       if (!ready || busy || !panel.open) return;
       const activeGeneration = generation;
       busy = true;
-      setStatus("loading", "Compiling...");
+      setStatus("loading", label("compiling", "Compiling..."));
       try {
         const result = await Compiler.compile(window.editorView.state.doc.toString());
         if (activeGeneration !== generation) return;
         if (!result.success) {
           busy = false;
           appendOutput("[ERROR] " + result.error + "\n", "error");
-          setStatus("error", "Compilation failed");
+          const failed = label("compileFailed", "Compilation failed");
+          setStatus("error", failed, failed);
           return;
         }
 
-        appendOutput("\n--- Execution Start ---\n", "info");
-        setStatus("running", "Running bytecode...");
+        appendMarker("executionStart", "Execution Start");
+        setStatus("running", label("running", "Running bytecode..."));
         worker.postMessage({ type: "run", bytecode: result.bytecode }, [result.bytecode.buffer]);
       } catch (error) {
         if (activeGeneration === generation) fail(error.message);

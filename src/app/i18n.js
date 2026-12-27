@@ -110,6 +110,10 @@ export const I18n = (function () {
       }
     });
 
+    document.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
+      const translation = getTranslation(element.getAttribute("data-i18n-aria-label"));
+      if (translation) element.setAttribute("aria-label", translation);
+    });
     document.documentElement.lang = currentLanguage === "ja-easy" ? "ja" : currentLanguage;
   }
 

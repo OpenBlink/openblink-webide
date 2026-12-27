@@ -4,6 +4,7 @@
  */
 
 import { UIManager } from "./ui-manager.js";
+import { t } from "./i18n.js";
 
 export const FileManager = (function () {
   let editorView = null;
@@ -120,7 +121,7 @@ export const FileManager = (function () {
 
     checkUnsavedChanges: function () {
       if (isDirty) {
-        return confirm("You have unsaved changes. Do you want to continue?");
+        return confirm(t("editor.confirmDiscard") || "You have unsaved changes. Do you want to continue?");
       }
       return true;
     },

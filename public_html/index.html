@@ -43,9 +43,7 @@
         <div class="panel">
           <div class="panel-header">
             <span class="panel-icon">&#128268;</span>
-            <span class="panel-title" data-i18n="connection.title"
-              >Connection</span
-            >
+            <h2 class="panel-title" data-i18n="connection.title">Connection</h2>
           </div>
           <div class="panel-content">
             <div class="button-group">
@@ -79,7 +77,7 @@
         <div class="panel">
           <div class="panel-header">
             <span class="panel-icon">&#128221;</span>
-            <span class="panel-title" data-i18n="editor.title">Editor</span>
+            <h2 class="panel-title" data-i18n="editor.title">Editor</h2>
           </div>
           <div class="panel-content">
             <div class="editor-container">
@@ -105,6 +103,7 @@
                       type="text"
                       id="filename-input"
                       aria-label="File name"
+                      data-i18n-aria-label="editor.filenameLabel"
                       value="program.rb"
                       placeholder="filename.rb"
                       data-i18n-placeholder="editor.filenamePlaceholder"
@@ -127,9 +126,7 @@
         <div class="panel">
           <div class="panel-header">
             <span class="panel-icon">&#9654;</span>
-            <span class="panel-title" data-i18n="build.title"
-              >Build & Deploy</span
-            >
+            <h2 class="panel-title" data-i18n="build.title">Build &amp; Deploy</h2>
           </div>
           <div class="panel-content">
             <div class="button-group">
@@ -171,9 +168,7 @@
 
         <div class="console-container">
           <div class="console-header">
-            <span class="console-title" data-i18n="console.title"
-              >Console Output</span
-            >
+            <h2 class="console-title" data-i18n="console.title">Console Output</h2>
             <button
               id="clear-console"
               class="clear-console-btn"
@@ -223,15 +218,16 @@
         </div>
 
         <div id="history-panel">
+          <h2 class="history-title" data-i18n="history.title">Build History</h2>
           <div class="history-empty" data-i18n="history.empty">
             No build history yet
           </div>
         </div>
 
         <div id="reference-panel">
-          <div class="reference-title" data-i18n="reference.title">
+          <h2 class="reference-title" data-i18n="reference.title">
             Function Reference
-          </div>
+          </h2>
           <div id="reference-content">
             <h3>LED Control</h3>
             <ul>
@@ -263,19 +259,13 @@
       <a
         href="https://deepwiki.com/OpenBlink/openblink-webide/"
         target="_blank"
+        rel="noopener"
       >
-        <img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki" />
+        DeepWiki
       </a>
     </div>
 
     <script src="codemirror/codemirror.js"></script>
-    <script>
-      document
-        .getElementById("clear-console")
-        .addEventListener("click", function () {
-          document.getElementById("consoleOutput").innerHTML = "";
-        });
-    </script>
     <script src="js/app.js"></script>
   </body>
 </html>

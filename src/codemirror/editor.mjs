@@ -26,7 +26,10 @@ window.editorView = new EditorView({
     basicSetup,
     StreamLanguage.define(ruby),
     oneDark,
-    EditorView.contentAttributes.of({ "aria-label": "Ruby code editor" }),
+    EditorView.contentAttributes.of({
+      "aria-label": "Ruby code editor",
+      "data-i18n-aria-label": "editor.codeLabel",
+    }),
     notifyDocumentChanged,
   ],
 });

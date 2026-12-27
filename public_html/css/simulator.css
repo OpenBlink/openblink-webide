@@ -157,6 +157,20 @@
   background: #4a4a4a;
 }
 
+.simulator-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.simulator-truncated {
+  margin: 4px 8px;
+  color: var(--text-color);
+  font-size: 12px;
+}
+
 .simulator-output {
   background-color: #1e1e1e;
   color: #d4d4d4;

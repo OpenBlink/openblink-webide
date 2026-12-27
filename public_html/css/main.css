@@ -132,8 +132,22 @@ h1 {
 
 .panel-title {
   flex: 1;
+  font: inherit;
   text-transform: uppercase;
   letter-spacing: 1px;
+}
+
+.panel-title,
+.console-title,
+.history-title,
+.reference-title {
+  margin-block-start: 0;
+}
+
+.panel-title,
+.console-title,
+.history-title {
+  margin-block-end: 0;
 }
 
 .panel-content {
