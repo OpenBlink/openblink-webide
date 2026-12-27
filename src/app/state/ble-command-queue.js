@@ -13,8 +13,8 @@ import { Logger } from "../logger.js";
  * one GATT operation is in-flight at a time.  Each operation carries an individual
  * timeout.  Errors (including timeouts) are propagated to the caller's promise;
  * the internal tail always settles so subsequent operations are not blocked.
- * After a timeout the tail keeps waiting for the underlying GATT operation to
- * settle before starting the next one, so operations never overlap.
+ * A timeout invalidates the queue; callers must tear down the GATT session
+ * before retrying because the underlying operation cannot be cancelled.
  *
  * Public API:
  *   BLECommandQueue.enqueueWrite(char, buffer, opts)  → Promise<void>
@@ -27,73 +27,45 @@ export const BLECommandQueue = (function () {
   const log = Logger.scope("BLECommandQueue");
 
   let tail = Promise.resolve();
-  let pendingCount = 0;
-  let generation = 0;
-
-  /**
-   * Race a promise against a per-operation timeout.
-   * @param {Promise<any>} promise
-   * @param {number} timeoutMs
-   * @param {string} label
-   * @returns {Promise<any>}
-   */
-  function _withTimeout(promise, timeoutMs, label) {
-    return new Promise((resolve, reject) => {
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        log.warn(`Timeout after ${timeoutMs}ms: ${label}`);
-        reject(
-          new Error(`BLE operation timed out after ${timeoutMs}ms: ${label}`),
-        );
-      }, timeoutMs);
-
-      promise
-        .then((v) => {
-          if (!timedOut) {
-            clearTimeout(timer);
-            resolve(v);
-          }
-        })
-        .catch((err) => {
-          if (!timedOut) {
-            clearTimeout(timer);
-            reject(err);
-          }
-        });
-    });
-  }
+  const pending = new Set();
 
   /**
    * Enqueue an operation onto the serial tail.
-   * The returned promise rejects on failure or timeout; the internal tail
-   * always settles (and, on timeout, waits for the underlying operation to
-   * finish) so the queue never deadlocks and operations never overlap.
    * @param {Function} fn - Async operation factory
    * @param {number} timeoutMs
    * @param {string} label
    * @returns {Promise<any>}
    */
   function _enqueue(fn, timeoutMs, label) {
-    pendingCount++;
-    const gen = generation;
-    let opPromise = null;
-    const p = tail.then(() => {
-      opPromise = Promise.resolve().then(fn);
-      return _withTimeout(opPromise, timeoutMs, label);
+    const previous = tail;
+    const promise = new Promise((resolve, reject) => {
+      let timer;
+      const finish = (settle, result) => {
+        if (!pending.delete(cancel)) return;
+        clearTimeout(timer);
+        settle(result);
+      };
+      const cancel = (error) => finish(reject, error);
+      pending.add(cancel);
+
+      void previous.then(async () => {
+        if (!pending.has(cancel)) return;
+        timer = setTimeout(() => {
+          const error = new Error(`BLE operation timed out after ${timeoutMs}ms: ${label}`);
+          error.name = "TimeoutError";
+          cancel(error);
+          clear({ reason: label, error });
+        }, timeoutMs);
+
+        try {
+          finish(resolve, await fn());
+        } catch (error) {
+          finish(reject, error);
+        }
+      });
     });
-    tail = p.catch((err) => {
-      log.debug(`Queue operation failed [${label}]:`, err.message);
-      // On timeout the GATT operation may still be in flight; wait for it to
-      // settle before releasing the queue so the next operation cannot collide.
-      return opPromise ? opPromise.catch(() => undefined) : undefined;
-    });
-    tail.finally(() => {
-      if (generation === gen) {
-        pendingCount = Math.max(0, pendingCount - 1);
-      }
-    });
-    return p;
+    tail = promise.catch(() => {});
+    return promise;
   }
 
   /**
@@ -125,7 +97,7 @@ export const BLECommandQueue = (function () {
    * Enqueue a write operation.
    * @param {BluetoothRemoteGATTCharacteristic} char
    * @param {ArrayBuffer} buffer
-   * @param {{ timeout?: number, label?: string, mode?: 'auto'|'response'|'no-response', bypass?: boolean }} opts
+   * @param {{ timeout?: number, label?: string, mode?: 'auto'|'response'|'no-response' }} opts
    * @returns {Promise<void>}
    */
   function enqueueWrite(char, buffer, opts) {
@@ -133,14 +105,7 @@ export const BLECommandQueue = (function () {
       timeout = Config.timeouts.bleWrite,
       label = "write",
       mode = "auto",
-      bypass = false,
     } = opts || {};
-
-    if (bypass) {
-      // Bypass mode: skip queueing and execute directly
-      log.debug(`Bypassing queue for ${label}`);
-      return _withTimeout(_doWrite(char, buffer, mode), timeout, label);
-    }
 
     return _enqueue(() => _doWrite(char, buffer, mode), timeout, label);
   }
@@ -177,14 +142,13 @@ export const BLECommandQueue = (function () {
 
   /**
    * Cancel all pending operations and reset the queue.
-   * @param {{ reason?: string }} opts
+   * @param {{ reason?: string, error?: Error }} opts
    */
   function clear(opts) {
-    const { reason = "clear" } = opts || {};
-    log.info(`Queue cleared: ${reason} (pending=${pendingCount})`);
+    const { reason = "clear", error = new DOMException(`BLE queue cleared: ${reason}`, "AbortError") } = opts || {};
+    log.info(`Queue cleared: ${reason} (pending=${pending.size})`);
+    for (const cancel of pending) cancel(error);
     tail = Promise.resolve();
-    pendingCount = 0;
-    generation++;
   }
 
   /**
@@ -192,7 +156,7 @@ export const BLECommandQueue = (function () {
    * @returns {number}
    */
   function size() {
-    return pendingCount;
+    return pending.size;
   }
 
   return Object.freeze({

@@ -23736,6 +23736,7 @@
       basicSetup,
       StreamLanguage.define(ruby),
       oneDark,
+      EditorView.contentAttributes.of({ "aria-label": "Ruby code editor" }),
       notifyDocumentChanged
     ]
   });

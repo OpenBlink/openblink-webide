@@ -44,7 +44,9 @@ export const BLETransfer = (function () {
    */
   async function run(programChar, bytecode, slot, mtu, signal, onProgress) {
     const total = bytecode.length;
-    const payloadSize = mtu - Config.ble.dataHeaderSize;
+    BLEProtocol.validateTransfer(total, slot);
+    BLEProtocol.validateMTU(mtu);
+    const payloadSize = Math.min(mtu, 512) - Config.ble.dataHeaderSize;
     const crc16 = crc16_reflect(
       Config.ble.crcPoly,
       Config.ble.crcInit,
@@ -65,9 +67,9 @@ export const BLETransfer = (function () {
         label: `data@${offset}`,
         mode: "no-response",
         timeout: Config.timeouts.bleWrite,
-        bypass: true,
       });
 
+      _checkSignalAborted(signal);
       const sent = offset + chunkSize;
       if (onProgress) onProgress(sent, total);
     }
@@ -79,7 +81,6 @@ export const BLETransfer = (function () {
       label: "programCmd",
       mode: "no-response",
       timeout: Config.timeouts.bleWrite,
-      bypass: true,
     });
 
     _checkSignalAborted(signal);
@@ -89,9 +90,9 @@ export const BLETransfer = (function () {
       label: "reloadCmd",
       mode: "no-response",
       timeout: Config.timeouts.bleWrite,
-      bypass: true,
     });
 
+    _checkSignalAborted(signal);
     log.info("Transfer complete");
   }
 

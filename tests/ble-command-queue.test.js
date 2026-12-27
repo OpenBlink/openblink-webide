@@ -104,7 +104,7 @@ describe("BLECommandQueue", () => {
     expect(order).toEqual(["a-start", "b-start"]);
   });
 
-  it("waits for a timed-out operation to settle before starting the next", async () => {
+  it("rejects the old generation on timeout and accepts new work without waiting", async () => {
     const order = [];
     const slow = deferred();
     const charSlow = {
@@ -121,24 +121,33 @@ describe("BLECommandQueue", () => {
     };
     const pSlow = queue.enqueueRead(charSlow, { timeout: 20 });
     const pNext = queue.enqueueRead(charNext, {});
-    await expect(pSlow).rejects.toThrow(/timed out/);
-    // The next operation must not start while the slow one is still in flight
-    await new Promise((r) => setTimeout(r, 30));
+    await Promise.all([
+      expect(pSlow).rejects.toMatchObject({ name: "TimeoutError" }),
+      expect(pNext).rejects.toMatchObject({ name: "TimeoutError" }),
+    ]);
     expect(order).toEqual(["slow-start"]);
-    slow.resolve(new DataView(new ArrayBuffer(1)));
-    await pNext;
+    await queue.enqueueRead(charNext);
     expect(order).toEqual(["slow-start", "next-start"]);
   });
 
   it("tracks pending count and resets on clear()", async () => {
     const gate = deferred();
-    const char = { readValue: () => gate.promise };
+    const char = { readValue: vi.fn(() => gate.promise) };
     const p = queue.enqueueRead(char, {});
-    expect(queue.size()).toBe(1);
+    await Promise.resolve();
+    const queued = createChar();
+    const next = queue.enqueueRead(queued);
+    expect(queue.size()).toBe(2);
     queue.clear({ reason: "test" });
     expect(queue.size()).toBe(0);
+    await Promise.all([
+      expect(p).rejects.toMatchObject({ name: "AbortError" }),
+      expect(next).rejects.toMatchObject({ name: "AbortError" }),
+    ]);
     gate.resolve(new DataView(new ArrayBuffer(1)));
-    await p;
+    await queue.enqueueRead(createChar());
+    expect(char.readValue).toHaveBeenCalledTimes(1);
+    expect(queued.calls).toEqual([]);
     expect(queue.size()).toBe(0);
   });
 });

@@ -14,7 +14,7 @@
  * @param {Object} config - The board configuration object
  */
 function createBoardUI(container, config) {
-  container.innerHTML = "";
+  container.replaceChildren();
 
   const title = document.createElement("div");
   title.className = "simulator-board-title";
@@ -71,12 +71,14 @@ function resetPixels(config) {
  * @param {HTMLElement} container - The container element
  */
 function cleanupBoardUI(container) {
-  container.innerHTML = "";
+  container.replaceChildren();
 }
 
 if (typeof window !== "undefined") {
   window.createBoardUI = createBoardUI;
-  window.setPixelColor = setPixelColor;
+  window.renderSimulatorPixels = (method, args) => {
+    if (method === "set") setPixelColor(...args);
+  };
   window.resetPixels = resetPixels;
   window.cleanupBoardUI = cleanupBoardUI;
 }

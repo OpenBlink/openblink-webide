@@ -22,7 +22,11 @@ export const BLEState = Object.freeze({
  */
 export const BLE_VALID_TRANSITIONS = Object.freeze({
   [BLEState.DISCONNECTED]: Object.freeze([BLEState.CONNECTING]),
-  [BLEState.CONNECTING]: Object.freeze([BLEState.CONNECTED, BLEState.DISCONNECTED]),
+  [BLEState.CONNECTING]: Object.freeze([
+    BLEState.CONNECTED,
+    BLEState.DISCONNECTING,
+    BLEState.DISCONNECTED,
+  ]),
   [BLEState.CONNECTED]: Object.freeze([
     BLEState.TRANSFERRING,
     BLEState.DISCONNECTING,
@@ -31,10 +35,15 @@ export const BLE_VALID_TRANSITIONS = Object.freeze({
   ]),
   [BLEState.TRANSFERRING]: Object.freeze([
     BLEState.CONNECTED,
+    BLEState.DISCONNECTING,
     BLEState.DISCONNECTED,
     BLEState.RECONNECTING,
   ]),
-  [BLEState.RECONNECTING]: Object.freeze([BLEState.CONNECTED, BLEState.DISCONNECTED]),
+  [BLEState.RECONNECTING]: Object.freeze([
+    BLEState.CONNECTED,
+    BLEState.DISCONNECTING,
+    BLEState.DISCONNECTED,
+  ]),
   [BLEState.DISCONNECTING]: Object.freeze([BLEState.DISCONNECTED]),
 });
 

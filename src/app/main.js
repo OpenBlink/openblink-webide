@@ -31,11 +31,18 @@ window.t = t;
 let isInitialized = false;
 
 function checkBrowserCompatibility() {
+  function canAccessStorage(name) {
+    try {
+      return Boolean(window[name]);
+    } catch {
+      return false;
+    }
+  }
+
   const features = {
-    webBluetooth: "bluetooth" in navigator,
     webAssembly: typeof WebAssembly !== "undefined",
-    localStorage: typeof localStorage !== "undefined",
-    sessionStorage: typeof sessionStorage !== "undefined",
+    localStorage: canAccessStorage("localStorage"),
+    sessionStorage: canAccessStorage("sessionStorage"),
   };
 
   const missingFeatures = Object.entries(features)
@@ -44,9 +51,7 @@ function checkBrowserCompatibility() {
 
   if (missingFeatures.length > 0) {
     showCompatibilityWarning(missingFeatures);
-    return false;
   }
-  return true;
 }
 
 function showCompatibilityWarning(missingFeatures) {
@@ -54,14 +59,12 @@ function showCompatibilityWarning(missingFeatures) {
   if (!warningDiv) return;
 
   const featureKeyMap = {
-    webBluetooth: "compatibility.feature.webBluetooth",
     webAssembly: "compatibility.feature.webAssembly",
     localStorage: "compatibility.feature.localStorage",
     sessionStorage: "compatibility.feature.sessionStorage",
   };
 
   const fallbackNames = {
-    webBluetooth: "Web Bluetooth API",
     webAssembly: "WebAssembly",
     localStorage: "Local Storage",
     sessionStorage: "Session Storage",
@@ -140,10 +143,7 @@ async function initializeApp() {
     updateLoadingMessage(t("loading.setup") || "Setting up...");
     setupLanguageSelector();
 
-    if (!checkBrowserCompatibility()) {
-      hideLoadingOverlay();
-      return;
-    }
+    checkBrowserCompatibility();
 
     // Registered before Compiler.initialize() so diagnostics emitted during
     // compiler startup are not lost.
@@ -154,8 +154,9 @@ async function initializeApp() {
     updateLoadingMessage(t("loading.compiler") || "Loading compiler...");
     // Start the WASM compiler load without blocking the rest of the startup;
     // it is awaited together with board loading below.
-    const compilerInit = Compiler.initialize();
-    compilerInit.catch(() => {}); // handled at the await below
+    const compilerInit = Compiler.initialize().catch((error) => {
+      ErrorHandler.report(error, "Compiler");
+    });
 
     // Phase 3G: enable debug logging when ?debug=ble is present
     if (new URLSearchParams(window.location.search).get("debug") === "ble") {
@@ -177,8 +178,9 @@ async function initializeApp() {
     setupPageLifecycle();
 
     // Phase 3A: check Bluetooth availability and subscribe to changes
-    const available = await BLEProtocol.checkAvailability();
+    let availabilityChanged = false;
     BLEProtocol.subscribeAvailability((isNowAvailable) => {
+      availabilityChanged = true;
       EventBus.emit("BLE:AVAILABILITY_CHANGED", { available: isNowAvailable });
       if (
         !isNowAvailable &&
@@ -187,9 +189,9 @@ async function initializeApp() {
         BLEStateMachine.cleanup();
       }
     });
-    if (!available) {
-      UIManager.updateConnectionStatus("unavailable");
-    }
+    void BLEProtocol.checkAvailability().then((available) => {
+      if (!availabilityChanged) EventBus.emit("BLE:AVAILABILITY_CHANGED", { available });
+    });
 
     // Phase 3C: populate Known Devices list on startup
     UIManager.refreshKnownDevices().catch((err) => {
@@ -344,6 +346,7 @@ function setupEventWiring() {
   });
 
   EventBus.on("BLE:CONNECT_FAILED", ({ error }) => {
+    UIManager.updateConnectionStatus(BLEStateMachine.getState().toLowerCase());
     if (error.name === "NotFoundError") {
       UIManager.appendToConsole("Connection cancelled: No device selected");
     } else {
@@ -352,9 +355,7 @@ function setupEventWiring() {
   });
 
   EventBus.on("BLE:AVAILABILITY_CHANGED", ({ available }) => {
-    UIManager.updateConnectionStatus(
-      available ? "disconnected" : "unavailable",
-    );
+    UIManager.setBluetoothAvailable(available);
   });
 
   EventBus.on("BLE:DEVICE_FORGOTTEN", () => {
@@ -435,15 +436,11 @@ function setupLanguageSelector() {
     I18n.setLanguage(e.target.value);
   });
 
-  let isReloadingReference = false;
-  document.addEventListener("languageChanged", async function () {
-    if (isReloadingReference) return;
-    isReloadingReference = true;
-    try {
-      await BoardManager.reloadReferenceForLanguage();
-    } finally {
-      isReloadingReference = false;
-    }
+  document.addEventListener("languageChanged", () => {
+    UIManager.renderConnectionStatus();
+    HistoryManager.render();
+    void UIManager.refreshKnownDevices();
+    void BoardManager.reloadReferenceForLanguage();
   });
 }
 

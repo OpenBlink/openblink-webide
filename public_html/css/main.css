@@ -94,10 +94,6 @@ h1 {
   .main-container {
     grid-template-columns: 1fr;
   }
-
-  .right-panel {
-    order: -1;
-  }
 }
 
 .card {

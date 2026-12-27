@@ -15,6 +15,7 @@ import {
 
 let mrbcModule = null;
 let initializationPromise = null;
+let compileRequestId;
 
 function post(message, transfer) {
   self.postMessage(message, transfer || []);
@@ -36,12 +37,12 @@ async function initializeRuntime() {
       locateFile: (path) => mrbcBase + path,
       print: (text) => {
         if (text && text.trim() !== "") {
-          post({ type: "output", text: text });
+          post({ type: "output", id: compileRequestId, text });
         }
       },
       printErr: (text) => {
         if (text && text.trim() !== "") {
-          post({ type: "error", text: text });
+          post({ type: "error", id: compileRequestId, text });
         }
       },
     });
@@ -79,6 +80,7 @@ self.onmessage = async (event) => {
     let result;
     try {
       await initializeRuntime();
+      compileRequestId = data.id;
       result = compileSource(mrbcModule, data.source);
     } catch (error) {
       post({
@@ -87,6 +89,8 @@ self.onmessage = async (event) => {
         result: { success: false, errorMessage: error.message, compileTime: 0 },
       });
       return;
+    } finally {
+      compileRequestId = undefined;
     }
 
     const transfer =

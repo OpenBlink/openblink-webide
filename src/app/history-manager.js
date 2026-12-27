@@ -7,6 +7,7 @@ import { Logger } from "./logger.js";
 import { Utils } from "./utils.js";
 import { UIManager } from "./ui-manager.js";
 import { FileManager } from "./file-manager.js";
+import { I18n, t } from "./i18n.js";
 
 export const HistoryManager = (function () {
   const log = Logger.scope("HistoryManager");
@@ -43,20 +44,22 @@ export const HistoryManager = (function () {
       const stored = sessionStorage.getItem(STORAGE_KEY);
       if (!stored) return;
       const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed)) {
-        // Version 1 format stored HTML-escaped code; unescape on migration.
-        history = parsed.map((c) => ({
-          ...c,
-          code: Utils.unescapeHtml(c.code),
-        }));
-      } else if (
-        parsed &&
-        parsed.version === STORAGE_VERSION &&
-        Array.isArray(parsed.items)
-      ) {
-        history = parsed.items;
-      } else {
-        history = [];
+      const legacy = Array.isArray(parsed);
+      const items = legacy ? parsed : parsed?.version === STORAGE_VERSION ? parsed.items : null;
+      const seen = new Set();
+      history = [];
+      if (!Array.isArray(items)) return;
+      for (const item of items.slice(-MAX_CHECKPOINTS)) {
+        if (typeof item?.id !== "string" || !item.id || seen.has(item.id) ||
+            !Number.isFinite(item.timestamp) || !Number.isFinite(new Date(item.timestamp).getTime()) ||
+            typeof item.code !== "string" ||
+            (item.metadata?.slot !== 1 && item.metadata?.slot !== 2)) continue;
+        const code = legacy ? Utils.unescapeHtml(item.code) : item.code;
+        const diff = Array.isArray(item.diff) && item.diff.every((entry) =>
+          (entry?.type === "add" || entry?.type === "remove") && typeof entry.content === "string",
+        ) ? item.diff : computeDiff(history.at(-1)?.code || "", code);
+        seen.add(item.id);
+        history.push({ id: item.id, timestamp: item.timestamp, code, diff, metadata: { slot: item.metadata.slot } });
       }
     } catch (e) {
       log.error("Failed to load history:", e);
@@ -70,38 +73,19 @@ export const HistoryManager = (function () {
 
   function saveHistory() {
     try {
-      let serialized = serializeHistory();
-      while (history.length > 1 && serialized.length > 4 * 1024 * 1024) {
-        history.shift();
-        serialized = serializeHistory();
-      }
-      sessionStorage.setItem(STORAGE_KEY, serialized);
+      sessionStorage.setItem(STORAGE_KEY, serializeHistory());
+      return true;
     } catch (e) {
       log.error("Failed to save history:", e);
-      if (e.name === "QuotaExceededError") {
-        for (
-          let trim = 0;
-          trim < MAX_CHECKPOINTS && history.length > 0;
-          trim++
-        ) {
-          history.shift();
-          try {
-            sessionStorage.setItem(STORAGE_KEY, serializeHistory());
-            break;
-          } catch (retryError) {
-            if (retryError.name !== "QuotaExceededError") {
-              log.error("Failed to save history after trimming:", retryError);
-              break;
-            }
-          }
-        }
-      }
+      UIManager.appendToConsole(t("history.saveFailed"));
+      return false;
     }
   }
 
   function formatTimestamp(timestamp) {
     const date = new Date(timestamp);
-    return date.toLocaleTimeString([], {
+    const language = I18n.getLanguage();
+    return date.toLocaleTimeString(language === "ja-easy" ? "ja" : language, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -110,7 +94,7 @@ export const HistoryManager = (function () {
 
   function renderDiff(diff) {
     if (diff.length === 0) {
-      return '<div class="diff-empty">No changes</div>';
+      return `<div class="diff-empty">${Utils.escapeHtml(t("history.noChanges"))}</div>`;
     }
 
     let html = '<div class="diff-view">';
@@ -132,7 +116,7 @@ export const HistoryManager = (function () {
     }
 
     if (diff.length > maxDiffLines) {
-      html += `<div class="diff-more">... and ${diff.length - maxDiffLines} more changes</div>`;
+      html += `<div class="diff-more">${Utils.escapeHtml(t("history.moreChanges", { count: diff.length - maxDiffLines }))}</div>`;
     }
 
     html += "</div>";
@@ -172,7 +156,9 @@ export const HistoryManager = (function () {
 
     return `
       <div class="storage-bar-container">
-        <div class="storage-bar-label">Storage: ${formatBytes(storage.used)} / ${formatBytes(storage.total)}</div>
+        <div class="storage-bar-label">${Utils.escapeHtml(t("history.storage", {
+          used: formatBytes(storage.used), total: formatBytes(storage.total),
+        }))}</div>
         <div class="storage-bar-track">
           <div class="storage-bar-fill" style="width: ${storage.percentage}%; background-color: ${barColor};"></div>
         </div>
@@ -184,38 +170,31 @@ export const HistoryManager = (function () {
     const panel = document.getElementById("history-panel");
     if (!panel) return;
 
+    panel.innerHTML = `<div class="history-header"><div class="history-title">${Utils.escapeHtml(t("history.title"))}</div>
+      ${renderStorageBar()}</div>`;
+    const list = document.createElement("div");
+    panel.appendChild(list);
     if (history.length === 0) {
-      panel.innerHTML =
-        '<div class="history-header"><div class="history-title">Build History</div>' +
-        renderStorageBar() +
-        '</div><div class="history-empty">No build history yet</div>';
+      list.className = "history-empty";
+      list.textContent = t("history.empty");
       return;
     }
-
-    let html =
-      '<div class="history-header"><div class="history-title">Build History</div>' +
-      renderStorageBar() +
-      '</div><div class="history-list">';
-
-    for (let i = history.length - 1; i >= 0; i--) {
-      const checkpoint = history[i];
-      const escapedId = checkpoint.id.replace(/[&<>"']/g, "");
-      const diff = checkpoint.diff || [];
-
-      html += `
-        <div class="history-item" data-id="${escapedId}">
-          <div class="history-item-header">
-            <span class="history-time">${formatTimestamp(checkpoint.timestamp)}</span>
-            <span class="history-slot">Slot ${checkpoint.metadata.slot}</span>
-          </div>
-          ${renderDiff(diff)}
-          <button class="history-restore-btn" data-checkpoint-id="${escapedId}">Restore</button>
-        </div>
-      `;
+    list.className = "history-list";
+    for (const checkpoint of history.slice().reverse()) {
+      const item = document.createElement("div");
+      item.className = "history-item";
+      item.dataset.id = checkpoint.id;
+      item.innerHTML = `<div class="history-item-header">
+        <span class="history-time"></span><span class="history-slot"></span>
+      </div>${renderDiff(checkpoint.diff)}
+      <button type="button" class="history-restore-btn"></button>`;
+      item.querySelector(".history-time").textContent = formatTimestamp(checkpoint.timestamp);
+      item.querySelector(".history-slot").textContent = t("history.slot", { slot: checkpoint.metadata.slot });
+      const button = item.querySelector(".history-restore-btn");
+      button.dataset.checkpointId = checkpoint.id;
+      button.textContent = t("history.restore");
+      list.appendChild(item);
     }
-
-    html += "</div>";
-    panel.innerHTML = html;
 
     // Use true event delegation: attach a single click handler to the panel
     if (!panel.dataset.restoreDelegationBound) {
@@ -232,6 +211,8 @@ export const HistoryManager = (function () {
   }
 
   return {
+    render: renderHistory,
+
     initialize: function () {
       loadHistory();
       renderHistory();
@@ -254,7 +235,7 @@ export const HistoryManager = (function () {
         code: code,
         diff: diff,
         metadata: {
-          slot: metadata.slot || 2,
+          slot: metadata?.slot === 1 ? 1 : 2,
         },
       };
 
@@ -273,38 +254,17 @@ export const HistoryManager = (function () {
     restoreCheckpoint: function (checkpointId) {
       const checkpointIndex = history.findIndex((c) => c.id === checkpointId);
       if (checkpointIndex === -1) {
-        UIManager.appendToConsole("Error: Checkpoint not found");
+        UIManager.appendToConsole(t("history.notFound"));
         return null;
       }
 
-      // Restore the state BEFORE this checkpoint (the previous checkpoint's code)
-      // This makes "Restore" act as "undo these changes shown in the diff"
-      let code;
-      if (checkpointIndex === 0) {
-        // First checkpoint - no previous state, restore empty
-        code = "";
-        UIManager.appendToConsole("Restored to initial empty state");
-      } else {
-        const previousCheckpoint = history[checkpointIndex - 1];
-        code = previousCheckpoint.code;
-        UIManager.appendToConsole(
-          `Restored to state before ${formatTimestamp(history[checkpointIndex].timestamp)}`,
-        );
-      }
-
-      if (window.editorView) {
-        if (!FileManager.checkUnsavedChanges()) {
-          return null;
-        }
-        window.editorView.dispatch({
-          changes: {
-            from: 0,
-            to: window.editorView.state.doc.length,
-            insert: code,
-          },
-        });
-      }
-
+      const editor = window.editorView;
+      if (!editor || !FileManager.checkUnsavedChanges()) return null;
+      const code = history[checkpointIndex - 1]?.code ?? "";
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: code } });
+      UIManager.appendToConsole(checkpointIndex === 0
+        ? t("history.restoredEmpty")
+        : t("history.restoredBefore", { time: formatTimestamp(history[checkpointIndex].timestamp) }));
       return code;
     },
 
@@ -320,7 +280,7 @@ export const HistoryManager = (function () {
       history = [];
       saveHistory();
       renderHistory();
-      UIManager.appendToConsole("Build history cleared");
+      UIManager.appendToConsole(t("history.cleared"));
     },
   };
 })();

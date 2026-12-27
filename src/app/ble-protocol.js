@@ -72,7 +72,27 @@ export const BLEProtocol = (function () {
         { namePrefix: Config.ble.namePrefix },
         { services: [Config.ble.serviceUUID] },
       ],
+      optionalServices: [Config.ble.serviceUUID],
     });
+  }
+
+  function validateLength(length) {
+    if (!Number.isInteger(length) || length < 1 || length > 0xffff) {
+      throw new RangeError("BLE bytecode must contain 1–65535 bytes");
+    }
+  }
+
+  function validateTransfer(length, slot) {
+    validateLength(length);
+    if (slot !== 1 && slot !== 2) {
+      throw new RangeError("BLE program slot must be 1 or 2");
+    }
+  }
+
+  function validateMTU(mtu) {
+    if (!Number.isInteger(mtu) || mtu < Config.ble.defaultMTU || mtu > 514) {
+      throw new RangeError("BLE payload MTU must be between 20 and 514 bytes");
+    }
   }
 
   /**
@@ -83,6 +103,11 @@ export const BLEProtocol = (function () {
    * @returns {ArrayBuffer} Buffer ready to send
    */
   function buildDataChunk(offset, chunkSize, mrbContent) {
+    validateLength(mrbContent.length);
+    if (!Number.isInteger(offset) || offset < 0 || offset >= mrbContent.length ||
+        !Number.isInteger(chunkSize) || chunkSize < 1) {
+      throw new RangeError("Invalid BLE data chunk offset or size");
+    }
     const actualChunkSize = Math.min(chunkSize, mrbContent.length - offset);
 
     const buffer = new ArrayBuffer(Config.ble.dataHeaderSize + actualChunkSize);
@@ -111,6 +136,7 @@ export const BLEProtocol = (function () {
    * @returns {ArrayBuffer} Buffer ready to send
    */
   function buildProgramCommand(contentLength, crc16, slot) {
+    validateTransfer(contentLength, slot);
     const buffer = new ArrayBuffer(Config.ble.programHeaderSize);
     const view = new DataView(buffer);
 
@@ -156,6 +182,8 @@ export const BLEProtocol = (function () {
 
     // Device selection
     requestDevice: requestDevice,
+    validateMTU,
+    validateTransfer,
 
     // Buffer builders
     buildDataChunk: buildDataChunk,

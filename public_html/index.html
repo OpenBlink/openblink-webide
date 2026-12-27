@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <title data-i18n="app.title">OpenBlink WebIDE</title>
     <link rel="stylesheet" href="css/main.css" />
     <link rel="stylesheet" href="css/editor.css" />
@@ -62,7 +63,7 @@
               <span
                 id="connectionStatus"
                 class="connection-status disconnected"
-                data-i18n="connection.status.disconnected"
+                aria-live="polite"
                 >Disconnected</span
               >
             </div>
@@ -103,6 +104,7 @@
                     <input
                       type="text"
                       id="filename-input"
+                      aria-label="File name"
                       value="program.rb"
                       placeholder="filename.rb"
                       data-i18n-placeholder="editor.filenamePlaceholder"
@@ -180,7 +182,7 @@
               Clear
             </button>
           </div>
-          <div id="consoleOutput"></div>
+          <div id="consoleOutput" aria-live="polite"></div>
         </div>
       </div>
 

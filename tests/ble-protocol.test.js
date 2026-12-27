@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { BLEProtocol } from "../src/app/ble-protocol.js";
+import { Config } from "../src/app/config.js";
 
 describe("BLEProtocol packet builders", () => {
   it("builds a data chunk with header and payload", () => {
@@ -40,5 +41,27 @@ describe("BLEProtocol packet builders", () => {
     const reload = new DataView(BLEProtocol.buildReloadCommand());
     expect(reload.byteLength).toBe(2);
     expect(String.fromCharCode(reload.getUint8(1))).toBe("L");
+  });
+
+  it("requests service access for devices matched by name", async () => {
+    const requestDevice = vi.fn();
+    vi.stubGlobal("navigator", { bluetooth: { requestDevice } });
+    try {
+      await BLEProtocol.requestDevice();
+      expect(requestDevice).toHaveBeenCalledWith({
+        filters: [
+          { namePrefix: Config.ble.namePrefix },
+          { services: [Config.ble.serviceUUID] },
+        ],
+        optionalServices: [Config.ble.serviceUUID],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("encodes the maximum program length without accepting overflow", () => {
+    expect(new DataView(BLEProtocol.buildProgramCommand(65535, 0, 1)).getUint16(2, true)).toBe(65535);
+    expect(() => BLEProtocol.buildProgramCommand(65536, 0, 1)).toThrow(RangeError);
   });
 });

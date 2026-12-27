@@ -9,15 +9,6 @@
  */
 
 /**
- * Registered callback function pointers for cleanup
- * @type {number[]}
- */
-let registeredCallbacks = [];
-
-let currentModule = null;
-let callbackRegistrations = [];
-
-/**
  * mruby/c WASM API wrapper class
  * Provides a clean JavaScript interface to the mruby/c WASM functions.
  * This abstraction layer ensures compatibility with future mruby/c versions
@@ -186,42 +177,17 @@ class MrubycWasmAPI {
 
 /**
  * Define the PIXELS API for mruby/c
- * This function handles the atomic swap of callbacks to prevent race conditions
- * during board switching. New callbacks are registered and methods are updated
- * BEFORE old callbacks are removed.
  * @param {Object} mrubycModule - The mruby/c WASM module instance
  */
-function definePixelsAPI(mrubycModule, runtimeId) {
+export function definePixelsAPI(mrubycModule, emit) {
   const api = new MrubycWasmAPI(mrubycModule);
-  const currentRegistration = callbackRegistrations.find(
-    (registration) => registration.module === mrubycModule,
-  );
-  const oldCallbacks = currentRegistration
-    ? [...currentRegistration.callbacks]
-    : [];
-
-  currentModule = mrubycModule;
-
-  registeredCallbacks = [];
-
   const classObject = api.getClassObject();
 
   const pixelsClass = api.defineClass("PIXELS", classObject);
 
   // Clamp RGB values to 0-255 range for CSS after 10x amplification
   const clampRGB = (value) => Math.max(0, Math.min(255, value));
-  const isRuntimeActive = () =>
-    runtimeId === undefined ||
-    (typeof Simulator !== "undefined" &&
-      typeof Simulator.isRuntimeActive === "function" &&
-      Simulator.isRuntimeActive(runtimeId));
-
-  const setPixelCallback = api.addFunction((vmPtr, vPtr, argc) => {
-    if (!isRuntimeActive()) {
-      api.setReturnBool(vPtr, false);
-      return;
-    }
-
+  const setPixelCallback = api.addFunction((_vmPtr, vPtr, argc) => {
     if (
       argc >= 4 &&
       api.isNumericArg(vPtr, 1) &&
@@ -234,73 +200,24 @@ function definePixelsAPI(mrubycModule, runtimeId) {
       const green = clampRGB(api.getIntArg(vPtr, 3) * 10);
       const blue = clampRGB(api.getIntArg(vPtr, 4) * 10);
 
-      if (typeof window.setPixelColor === "function") {
-        window.setPixelColor(index, red, green, blue);
-      }
+      emit("set", [index, red, green, blue]);
       api.setReturnBool(vPtr, true);
     } else {
       api.setReturnBool(vPtr, false);
     }
   }, "viii");
 
-  registeredCallbacks.push(setPixelCallback);
   api.defineMethod(pixelsClass, "set", setPixelCallback);
 
-  const updateCallback = api.addFunction((vmPtr, vPtr, argc) => {
-    api.setReturnBool(vPtr, isRuntimeActive());
+  const updateCallback = api.addFunction((_vmPtr, vPtr) => {
+    emit("update");
+    api.setReturnBool(vPtr, true);
   }, "viii");
 
-  registeredCallbacks.push(updateCallback);
   api.defineMethod(pixelsClass, "update", updateCallback);
 
-  if (currentRegistration) {
-    currentRegistration.callbacks = registeredCallbacks;
-  } else {
-    callbackRegistrations.push({
-      module: mrubycModule,
-      callbacks: registeredCallbacks,
-    });
-  }
-
-  for (const callback of oldCallbacks) {
-    try {
-      api.removeFunction(callback);
-    } catch (e) {
-      // Ignore cleanup errors
-    }
-  }
-}
-
-function removeCallbacks(mrubycModule, callbacks) {
-  for (const callback of callbacks) {
-    try {
-      mrubycModule.removeFunction(callback);
-    } catch (e) {
-      // Ignore cleanup errors
-    }
-  }
-}
-
-/**
- * Cleanup registered callbacks and instance to prevent memory leaks
- * Should be called when switching boards
- * @param {Object} mrubycModule - The mruby/c WASM module instance
- */
-function cleanupPixelsAPI(mrubycModule) {
-  callbackRegistrations = callbackRegistrations.filter((registration) => {
-    if (registration.module !== mrubycModule) {
-      return true;
-    }
-
-    removeCallbacks(mrubycModule, registration.callbacks);
-    if (currentModule === mrubycModule) {
-      registeredCallbacks = [];
-      currentModule = null;
-    }
-    return false;
-  });
-}
-if (typeof window !== "undefined") {
-  window.definePixelsAPI = definePixelsAPI;
-  window.cleanupPixelsAPI = cleanupPixelsAPI;
+  return () => {
+    api.removeFunction(setPixelCallback);
+    api.removeFunction(updateCallback);
+  };
 }

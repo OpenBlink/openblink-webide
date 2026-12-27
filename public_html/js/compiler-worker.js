@@ -23,13 +23,12 @@ function tryUnlink(fs, path) {
 function compileSource(mrbcModule2, rubyCode) {
   const sourceFileName = "temp.rb";
   const outputFileName = "temp.mrb";
-  tryUnlink(mrbcModule2.FS, outputFileName);
-  mrbcModule2.FS.writeFile(sourceFileName, rubyCode);
   const args = ["mrbc", "--remove-lv", "-o", outputFileName, sourceFileName];
   const argc = args.length;
   let argv = null;
   let argPointers = [];
   try {
+    mrbcModule2.FS.writeFile(sourceFileName, rubyCode);
     argv = mrbcModule2._malloc(args.length * 4);
     if (!argv) {
       throw new Error("Failed to allocate compiler argv.");
@@ -39,8 +38,8 @@ function compileSource(mrbcModule2, rubyCode) {
       if (!ptr) {
         throw new Error("Failed to allocate compiler argument.");
       }
-      mrbcModule2.stringToUTF8(arg, ptr, arg.length + 1);
       argPointers.push(ptr);
+      mrbcModule2.stringToUTF8(arg, ptr, arg.length + 1);
     }
     for (let i = 0; i < argPointers.length; i++) {
       mrbcModule2.setValue(argv + i * 4, argPointers[i], "i32");
@@ -64,6 +63,8 @@ function compileSource(mrbcModule2, rubyCode) {
       size: mrbContent.length
     };
   } finally {
+    tryUnlink(mrbcModule2.FS, sourceFileName);
+    tryUnlink(mrbcModule2.FS, outputFileName);
     if (argPointers.length > 0) {
       argPointers.forEach((ptr) => mrbcModule2._free(ptr));
     }
@@ -76,6 +77,7 @@ function compileSource(mrbcModule2, rubyCode) {
 // src/app/compiler-worker.js
 var mrbcModule = null;
 var initializationPromise = null;
+var compileRequestId;
 function post(message, transfer) {
   self.postMessage(message, transfer || []);
 }
@@ -93,12 +95,12 @@ async function initializeRuntime() {
       locateFile: (path) => mrbcBase + path,
       print: (text) => {
         if (text && text.trim() !== "") {
-          post({ type: "output", text });
+          post({ type: "output", id: compileRequestId, text });
         }
       },
       printErr: (text) => {
         if (text && text.trim() !== "") {
-          post({ type: "error", text });
+          post({ type: "error", id: compileRequestId, text });
         }
       }
     });
@@ -130,6 +132,7 @@ self.onmessage = async (event) => {
     let result;
     try {
       await initializeRuntime();
+      compileRequestId = data.id;
       result = compileSource(mrbcModule, data.source);
     } catch (error) {
       post({
@@ -138,6 +141,8 @@ self.onmessage = async (event) => {
         result: { success: false, errorMessage: error.message, compileTime: 0 }
       });
       return;
+    } finally {
+      compileRequestId = void 0;
     }
     const transfer = result.success && result.bytecode ? [result.bytecode.buffer] : [];
     post({ type: "result", id: data.id, result }, transfer);

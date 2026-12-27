@@ -1,0 +1,72 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 OpenBlink All Rights Reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+import createMrubycModule from "../mrubyc/mrubyc.js";
+
+let vm;
+let busy = false;
+let disposeBoardAPI;
+let events = [];
+let nextFlush = 0;
+
+function flush() {
+  if (events.length === 0) return;
+  self.postMessage({ type: "events", events });
+  events = [];
+  nextFlush = performance.now() + 32;
+}
+
+function emit(event) {
+  if (events.length === 500) events.splice(0, 100);
+  events.push(event);
+  if (performance.now() >= nextFlush) flush();
+}
+
+self.addEventListener("message", async ({ data }) => {
+  try {
+    if (data.type === "init") {
+      const { definePixelsAPI } = await import(data.apiUrl);
+      vm = await createMrubycModule({
+        locateFile: (path) => new URL(`../mrubyc/${path}`, import.meta.url).href,
+        mrubycOutput: (text) => emit({ type: "stdout", text }),
+        mrubycError: (text) => emit({ type: "stderr", text }),
+        mrubycOnTaskCreated: () => {
+          disposeBoardAPI = definePixelsAPI(vm, (method, args) => {
+            emit({ type: "pixels", method, args });
+          });
+        },
+      });
+      vm._mrbc_wasm_init();
+      flush();
+      self.postMessage({ type: "ready" });
+    } else if (data.type === "run" && vm && !busy) {
+      busy = true;
+      const { bytecode } = data;
+      let ptr;
+      try {
+        ptr = vm._malloc(bytecode.length);
+        if (!ptr) throw new Error("Memory allocation failed in WebAssembly module.");
+        vm.HEAPU8.set(bytecode, ptr);
+        const code = await vm.ccall(
+          "mrbc_wasm_run", "number", ["number", "number"],
+          [ptr, bytecode.length], { async: true },
+        );
+        flush();
+        self.postMessage({ type: "done", code });
+      } finally {
+        if (ptr) vm._free(ptr);
+        disposeBoardAPI?.();
+        disposeBoardAPI = undefined;
+        busy = false;
+      }
+    } else if (data.type === "stats" && vm && !busy) {
+      vm._mrbc_wasm_print_statistics();
+      flush();
+    }
+  } catch (error) {
+    flush();
+    self.postMessage({ type: "fatal", message: error.message });
+  }
+});

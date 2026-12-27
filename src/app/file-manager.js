@@ -9,11 +9,14 @@ export const FileManager = (function () {
   let editorView = null;
   let currentFile = null;
   let isDirty = false;
+  let loadGeneration = 0;
 
   function setupChangeTracking() {
     if (editorView) {
-      window.addEventListener("openblink:editor-doc-changed", () => {
+      window.addEventListener("openblink:editor-doc-changed", (event) => {
+        if (event.detail.view !== editorView) return;
         isDirty = true;
+        loadGeneration++;
       });
     }
   }
@@ -38,6 +41,7 @@ export const FileManager = (function () {
       if (!this.checkUnsavedChanges()) {
         return;
       }
+      const generation = ++loadGeneration;
 
       const input = document.createElement("input");
       input.type = "file";
@@ -45,7 +49,7 @@ export const FileManager = (function () {
 
       input.onchange = (e) => {
         const file = e.target.files[0];
-        if (!file) return;
+        if (!file || generation !== loadGeneration) return;
 
         if (!file.name.endsWith(".rb")) {
           UIManager.appendToConsole("Error: Please select a .rb file");
@@ -54,6 +58,7 @@ export const FileManager = (function () {
 
         const reader = new FileReader();
         reader.onload = (event) => {
+          if (generation !== loadGeneration) return;
           const content = event.target.result;
           if (editorView) {
             editorView.dispatch({
@@ -70,12 +75,17 @@ export const FileManager = (function () {
           }
         };
         reader.onerror = () => {
+          if (generation !== loadGeneration) return;
           UIManager.appendToConsole("Error: Failed to read file");
         };
         reader.readAsText(file);
       };
 
       input.click();
+    },
+
+    invalidatePendingLoad: function () {
+      loadGeneration++;
     },
 
     saveFile: function () {

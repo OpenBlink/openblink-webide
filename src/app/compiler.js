@@ -18,6 +18,8 @@ import {
 export const Compiler = (function () {
   const WORKER_SRC = "js/compiler-worker.js";
   const MRBC_MODULE_SRC = "mrbc/mrbc.js";
+  const STARTUP_TIMEOUT = 30000;
+  const COMPILE_TIMEOUT = 15000;
 
   let worker = null;
   let workerReady = false;
@@ -26,6 +28,7 @@ export const Compiler = (function () {
 
   let mrbcModule = null;
   let initializationPromise = null;
+  let inPageDiagnostics = null;
 
   function appendCompilerOutput(text) {
     if (text && text.trim() !== "") {
@@ -46,115 +49,120 @@ export const Compiler = (function () {
     EventBus.emit("COMPILER:OUTPUT", { message: errorText });
   }
 
-  function notReadyResult() {
+  function notReadyResult(error) {
     return {
       success: false,
       error:
-        "mrbc runtime is not ready. Please reload the page and try again.",
+        error?.message || "mrbc runtime is not ready. Please reload the page and try again.",
       compileTime: 0,
     };
   }
 
   // Converts the transport-level result from mrbc-runtime / the worker into
   // the localized result shape callers expect.
-  function finalizeResult(result) {
+  function finalizeResult(result, diagnostics) {
     if (result.success) {
       return result;
     }
 
-    if (typeof result.exitCode === "number") {
-      const errorMsg =
-        (typeof t === "function" &&
-          t("compiler.failed", { code: result.exitCode })) ||
-        "mrbc failed with exit code: " + result.exitCode;
-      return {
-        success: false,
-        error: errorMsg,
-        compileTime: result.compileTime,
-      };
-    }
+    const message = typeof result.exitCode === "number"
+      ? t("compiler.failed", { code: result.exitCode }) ||
+        "mrbc failed with exit code: " + result.exitCode
+      : result.errorMessage || result.error || "Compilation failed.";
 
     return {
       success: false,
-      error: result.errorMessage || result.error || "Compilation failed.",
+      error: [message, ...diagnostics].join("\n"),
       compileTime: result.compileTime || 0,
     };
   }
 
   function failPendingRequests(message) {
     for (const [, pending] of pendingRequests) {
-      pending.resolve({ success: false, error: message, compileTime: 0 });
+      clearTimeout(pending.timer);
+      pending.resolve(finalizeResult({ error: message }, pending.diagnostics));
     }
     pendingRequests.clear();
   }
 
   function handleWorkerMessage(event) {
     const data = event.data || {};
+    const pending = pendingRequests.get(data.id);
 
     switch (data.type) {
       case "output":
+        if (data.id !== undefined && !pending) break;
+        pending?.diagnostics.push(data.text);
         appendCompilerOutput(data.text);
         break;
       case "error":
+        if (data.id !== undefined && !pending) break;
+        pending?.diagnostics.push(data.text);
         appendCompilerError(data.text);
         break;
       case "result": {
-        const pending = pendingRequests.get(data.id);
         if (pending) {
           pendingRequests.delete(data.id);
-          pending.resolve(finalizeResult(data.result));
+          clearTimeout(pending.timer);
+          pending.resolve(finalizeResult(data.result, pending.diagnostics));
         }
         break;
       }
     }
   }
 
+  function restartWorker(candidate, message) {
+    if (worker !== candidate) return;
+    worker = null;
+    workerReady = false;
+    candidate.terminate();
+    failPendingRequests(message);
+    void (async () => {
+      await initializationPromise?.catch(() => {});
+      await initializeRuntime();
+    })().catch((error) => appendCompilerError(error.message));
+  }
+
   function initializeWorker() {
     return new Promise((resolve, reject) => {
-      let candidate;
-      try {
-        candidate = new Worker(WORKER_SRC, { type: "module" });
-      } catch (error) {
-        reject(error);
-        return;
-      }
-
-      const handleInitMessage = (event) => {
+      const candidate = new Worker(WORKER_SRC, { type: "module" });
+      let stopped = false;
+      const fail = (message) => {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(timer);
+        if (worker === candidate) {
+          restartWorker(candidate, message);
+        } else {
+          candidate.terminate();
+          reject(new Error(message));
+        }
+      };
+      const timer = setTimeout(() => fail("Compiler worker startup timed out."), STARTUP_TIMEOUT);
+      candidate.addEventListener("message", (event) => {
+        if (stopped) return;
         const data = event.data || {};
         if (data.type === "ready") {
-          candidate.removeEventListener("message", handleInitMessage);
-          candidate.addEventListener("message", handleWorkerMessage);
-          candidate.addEventListener("error", (errorEvent) => {
-            failPendingRequests(
-              "Compiler worker failed: " +
-                (errorEvent.message || "unknown error"),
-            );
-            workerReady = false;
-            worker = null;
-            initializationPromise = null;
-            candidate.terminate();
-          });
+          if (worker === candidate) return;
+          clearTimeout(timer);
           worker = candidate;
           workerReady = true;
           resolve(candidate);
         } else if (data.type === "init-error") {
-          candidate.terminate();
-          reject(new Error(data.message));
+          fail(data.message);
         } else {
           handleWorkerMessage(event);
         }
-      };
-
-      candidate.addEventListener("message", handleInitMessage);
-      candidate.addEventListener("error", (errorEvent) => {
-        if (!workerReady) {
-          candidate.terminate();
-          reject(
-            new Error(errorEvent.message || "Compiler worker failed to load."),
-          );
-        }
       });
-      candidate.postMessage({ type: "init" });
+      candidate.addEventListener("error", (errorEvent) => {
+        fail(errorEvent.message || "Compiler worker failed.");
+      });
+      candidate.addEventListener("messageerror", () => fail("Invalid compiler worker message."));
+      try {
+        candidate.postMessage({ type: "init" });
+      } catch (error) {
+        fail(error.message);
+      }
     });
   }
 
@@ -167,8 +175,14 @@ export const Compiler = (function () {
     const moduleFactory = await loadMrbcFactory(moduleUrl);
     const moduleInstance = await moduleFactory({
       locateFile: (path) => "mrbc/" + path,
-      print: appendCompilerOutput,
-      printErr: appendCompilerError,
+      print: (text) => {
+        if (text?.trim()) inPageDiagnostics?.push(text);
+        appendCompilerOutput(text);
+      },
+      printErr: (text) => {
+        if (text?.trim()) inPageDiagnostics?.push(text);
+        appendCompilerError(text);
+      },
     });
 
     if (!isRuntimeReady(moduleInstance)) {
@@ -193,12 +207,9 @@ export const Compiler = (function () {
         try {
           await initializeWorker();
           return;
-        } catch (error) {
-          appendCompilerOutput(
-            "Compiler worker unavailable (" +
-              error.message +
-              "); compiling on the main thread.",
-          );
+        } catch {
+          await initializeWorker();
+          return;
         }
       }
       await initializeInPageRuntime();
@@ -206,17 +217,24 @@ export const Compiler = (function () {
 
     try {
       return await initializationPromise;
-    } catch (error) {
+    } finally {
       initializationPromise = null;
-      throw error;
     }
   }
 
   function compileInWorker(rubyCode) {
     return new Promise((resolve) => {
       const id = nextRequestId++;
-      pendingRequests.set(id, { resolve: resolve });
-      worker.postMessage({ type: "compile", id: id, source: rubyCode });
+      const candidate = worker;
+      const timer = setTimeout(() => {
+        restartWorker(candidate, "Compiler request timed out.");
+      }, COMPILE_TIMEOUT);
+      pendingRequests.set(id, { resolve, timer, diagnostics: [] });
+      try {
+        candidate.postMessage({ type: "compile", id, source: rubyCode });
+      } catch (error) {
+        restartWorker(candidate, error.message);
+      }
     });
   }
 
@@ -231,8 +249,8 @@ export const Compiler = (function () {
       if (!isRuntimeReady(mrbcModule)) {
         try {
           await initializeRuntime();
-        } catch (_error) {
-          return notReadyResult();
+        } catch (error) {
+          return notReadyResult(error);
         }
       }
 
@@ -244,7 +262,14 @@ export const Compiler = (function () {
         return notReadyResult();
       }
 
-      return finalizeResult(compileSource(mrbcModule, rubyCode));
+      inPageDiagnostics = [];
+      try {
+        return finalizeResult(compileSource(mrbcModule, rubyCode), inPageDiagnostics);
+      } catch (error) {
+        return finalizeResult({ error: error.message }, inPageDiagnostics);
+      } finally {
+        inPageDiagnostics = null;
+      }
     },
   };
 })();

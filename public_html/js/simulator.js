@@ -3,457 +3,258 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-/**
- * WebSimulator - mruby/c WebAssembly Simulator for OpenBlink WebIDE
- * This module provides browser-based simulation of mruby/c bytecode execution.
- * It is loaded lazily when the user clicks the "Run Simulator" button.
- */
-
 const Simulator = (function () {
-  let mrubycModule = null;
-  let isRunning = false;
-  let boardLoader = null;
-  let initialized = false;
-  let simulatorPanel = null;
-  let activeRuntimeId = 0;
-  let activeRunId = 0;
-  let currentBoardName = null;
+  const MAX_OUTPUT_LINES = 500;
+  const STARTUP_TIMEOUT = 30000;
+  let panel;
+  let boardLoader;
+  let worker;
+  let startupTimer;
+  let settleStartup;
+  let generation = 0;
+  let ready = false;
+  let busy = false;
+  let returnFocus;
 
-  /**
-   * Append output to the simulator console
-   * @param {string} text - Text to append
-   * @param {string} className - Optional CSS class for styling
-   */
   function appendOutput(text, className) {
-    const output = document.getElementById("simulator-output");
-    if (!output) return;
-
-    const span = document.createElement("span");
-    if (className) span.className = className;
-    span.textContent = text;
-    output.appendChild(span);
+    const output = panel.querySelector("#simulator-output");
+    const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [];
+    const fragment = document.createDocumentFragment();
+    for (const line of lines.slice(-MAX_OUTPUT_LINES)) {
+      const span = document.createElement("span");
+      if (className) span.className = className;
+      span.textContent = line;
+      fragment.appendChild(span);
+    }
+    output.appendChild(fragment);
+    while (output.childElementCount > MAX_OUTPUT_LINES) {
+      output.firstElementChild.remove();
+    }
     output.scrollTop = output.scrollHeight;
   }
 
-  /**
-   * Clear the simulator output console
-   */
-  function clearOutput() {
-    const output = document.getElementById("simulator-output");
-    if (output) {
-      output.innerHTML = "";
-    }
-  }
-
-  /**
-   * Set the simulator status indicator
-   * @param {string} status - Status class (loading, ready, running, error)
-   * @param {string} text - Status text
-   */
   function setStatus(status, text) {
-    const indicator = document.getElementById("simulator-status-indicator");
-    const statusText = document.getElementById("simulator-status-text");
-
-    if (indicator) {
-      indicator.className = "simulator-status-indicator " + status;
-    }
-    if (statusText) {
-      statusText.textContent = text;
-    }
+    panel.querySelector(".simulator-status-indicator").className =
+      "simulator-status-indicator " + status;
+    panel.querySelector("#simulator-status-text").textContent = text;
+    panel.querySelector("#simulator-stop").disabled = !busy;
+    panel.querySelector("#simulator-show-stats").disabled = busy || !ready;
+    UIManager.updateSimulatorButton(BoardManager.getCurrentBoard());
   }
 
-  function isRuntimeActive(runtimeId) {
-    return runtimeId === activeRuntimeId;
+  function terminateWorker() {
+    generation++;
+    ready = false;
+    busy = false;
+    clearTimeout(startupTimer);
+    settleStartup?.(false);
+    settleStartup = null;
+    worker?.terminate();
+    worker = null;
   }
 
-  function appendRuntimeOutput(runtimeId, text, className) {
-    if (isRuntimeActive(runtimeId)) {
-      appendOutput(text, className);
-    }
+  function fail(message) {
+    terminateWorker();
+    appendOutput("[ERROR] " + message + "\n", "error");
+    setStatus("error", message);
   }
 
-  function cleanupRuntimeModule(module) {
-    if (module && typeof window.cleanupPixelsAPI === "function") {
-      window.cleanupPixelsAPI(module);
-    }
-  }
-
-  function stopRuntimeModule(module) {
-    if (module && typeof module._mrbc_wasm_stop === "function") {
-      module._mrbc_wasm_stop();
-    }
-  }
-
-  function disposeRuntime() {
-    const moduleToDispose = mrubycModule;
-    const wasRunning = isRunning;
-
-    activeRuntimeId += 1;
-    activeRunId += 1;
-
-    if (!wasRunning) {
-      cleanupRuntimeModule(moduleToDispose);
-    } else {
-      stopRuntimeModule(moduleToDispose);
-    }
-
-    const boardUIContainer = document.getElementById("simulator-board-ui");
-    if (boardLoader && typeof boardLoader.cleanupBoard === "function") {
-      boardLoader.cleanupBoard(boardUIContainer);
-    }
-
-    mrubycModule = null;
-    boardLoader = null;
-    initialized = false;
-    isRunning = false;
-    currentBoardName = null;
-  }
-
-  function defineBoardAPI() {
-    if (mrubycModule && typeof window.definePixelsAPI === "function") {
-      window.definePixelsAPI(mrubycModule, activeRuntimeId);
-    }
-  }
-
-  /**
-   * Create the simulator UI panel
-   * @returns {HTMLElement} The simulator panel element
-   */
-  function createSimulatorPanel() {
-    const panel = document.createElement("div");
-    panel.id = "simulator-panel";
-    panel.className = "simulator-panel";
-
-    const titleText = t("simulator.title") || "WebSimulator (Experimental)";
-    const closeText = t("simulator.close") || "Close";
-    const outputText = t("simulator.output") || "Simulator Output";
-    const clearText = t("simulator.clear") || "Clear";
-    const statsText = t("simulator.showVMStatistics") || "Show VM Statistics";
-
-    panel.innerHTML = `
-        <div class="simulator-header">
-          <span class="simulator-title">${titleText}</span>
-          <button id="simulator-close" class="simulator-close-btn">${closeText}</button>
-        </div>
-        <div class="simulator-status">
-          <div id="simulator-status-indicator" class="simulator-status-indicator loading"></div>
-          <span id="simulator-status-text">Loading mruby/c module...</span>
-        </div>
-        <div id="simulator-board-ui" class="simulator-board-ui"></div>
-        <div class="simulator-console">
-          <div class="simulator-console-header">
-            <span>${outputText}</span>
-            <div class="simulator-console-buttons">
-              <button id="simulator-clear" class="simulator-clear-btn">${clearText}</button>
-              <button id="simulator-show-stats" class="simulator-stats-btn">${statsText}</button>
-            </div>
-          </div>
-          <div id="simulator-output" class="simulator-output"></div>
-        </div>
-      `;
-    return panel;
-  }
-
-  /**
-   * Initialize the mruby/c WASM module and board loader
-   */
-  async function initModule() {
-    if (initialized && mrubycModule) {
-      return true;
-    }
-
-    try {
-      setStatus("loading", "Loading mruby/c module...");
-
-      if (typeof window.createMrubycModule !== "function") {
-        throw new Error(
-          "createMrubycModule is not defined. Please hard reload the page and try again.",
-        );
+  function handleEvents(events) {
+    for (const event of events) {
+      if (event.type === "stdout" || event.type === "stderr") {
+        appendOutput(event.text, event.type === "stderr" ? "error" : undefined);
+      } else if (event.type === "pixels") {
+        window.renderSimulatorPixels?.(event.method, event.args);
       }
+    }
+  }
 
-      const runtimeId = activeRuntimeId + 1;
-      activeRuntimeId = runtimeId;
-
-      mrubycModule = await window.createMrubycModule({
-        locateFile: (path) => "mrubyc/" + path,
-        mrubycOutput: (text) => appendRuntimeOutput(runtimeId, text),
-        mrubycError: (text) => appendRuntimeOutput(runtimeId, text, "error"),
-        mrubycOnTaskCreated: () => {
-          if (isRuntimeActive(runtimeId)) {
-            defineBoardAPI();
+  function startWorker(boardName, activeGeneration) {
+    return new Promise((resolve) => {
+      settleStartup = resolve;
+      try {
+        const candidate = new Worker("js/simulator-worker.js", { type: "module" });
+        worker = candidate;
+        const isCurrent = () => activeGeneration === generation && worker === candidate;
+        const transportFailed = (event) => {
+          if (isCurrent()) fail(event.message || "Simulator Worker communication failed.");
+        };
+        candidate.addEventListener("error", transportFailed);
+        candidate.addEventListener("messageerror", transportFailed);
+        candidate.addEventListener("message", ({ data }) => {
+          if (!isCurrent()) return;
+          switch (data.type) {
+            case "ready":
+              clearTimeout(startupTimer);
+              ready = true;
+              busy = false;
+              setStatus("ready", "Simulator ready");
+              settleStartup?.(true);
+              settleStartup = null;
+              break;
+            case "events":
+              handleEvents(data.events);
+              break;
+            case "done":
+              busy = false;
+              appendOutput("\n--- Execution End (return: " + data.code + ") ---\n", "info");
+              setStatus(data.code === 0 ? "ready" : "error",
+                data.code === 0 ? "Simulator ready" : "Program returned non-zero: " + data.code);
+              break;
+            case "fatal":
+              fail(data.message);
+              break;
           }
-        },
-      });
-      mrubycModule._mrbc_wasm_init();
-
-      boardLoader = new BoardLoader();
-
-      initialized = true;
-      setStatus("ready", "Simulator ready");
-      appendOutput(
-        "[INFO] mruby/c WebAssembly module loaded successfully.\n",
-        "info",
-      );
-
-      return true;
-    } catch (error) {
-      setStatus("error", "Failed to load module: " + error.message);
-      appendOutput(
-        "[ERROR] Failed to load mruby/c module: " + error.message + "\n",
-        "error",
-      );
-      return false;
-    }
+        });
+        startupTimer = setTimeout(() => {
+          if (isCurrent()) fail("Simulator Worker startup timed out.");
+        }, STARTUP_TIMEOUT);
+        const apiUrl = new URL(`boards/${boardName}/api-definitions.js`, document.baseURI).href;
+        candidate.postMessage({ type: "init", apiUrl });
+      } catch (error) {
+        fail(error.message);
+      }
+    });
   }
 
-  /**
-   * Run bytecode in the simulator
-   * @param {Uint8Array} bytecode - The bytecode to execute
-   */
-  async function runBytecode(bytecode) {
-    if (!mrubycModule || isRunning) return;
+  function createPanel() {
+    const dialog = document.createElement("dialog");
+    dialog.id = "simulator-panel";
+    dialog.className = "simulator-panel";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.innerHTML = `
+      <div class="simulator-header">
+        <span class="simulator-title"></span>
+        <div class="simulator-console-buttons">
+          <button type="button" id="simulator-stop" class="simulator-close-btn"></button>
+          <button type="button" id="simulator-close" class="simulator-close-btn" autofocus></button>
+        </div>
+      </div>
+      <div class="simulator-status" aria-live="polite">
+        <div class="simulator-status-indicator"></div>
+        <span id="simulator-status-text"></span>
+      </div>
+      <div id="simulator-board-ui" class="simulator-board-ui"></div>
+      <div class="simulator-console">
+        <div class="simulator-console-header">
+          <span class="simulator-output-title"></span>
+          <div class="simulator-console-buttons">
+            <button type="button" id="simulator-clear" class="simulator-clear-btn"></button>
+            <button type="button" id="simulator-show-stats" class="simulator-stats-btn"></button>
+          </div>
+        </div>
+        <div id="simulator-output" class="simulator-output" tabindex="0"></div>
+      </div>`;
+    dialog.querySelector("#simulator-stop").addEventListener("click", stop);
+    dialog.querySelector("#simulator-close").addEventListener("click", hide);
+    dialog.querySelector("#simulator-clear").addEventListener("click", () => {
+      dialog.querySelector("#simulator-output").replaceChildren();
+    });
+    dialog.querySelector("#simulator-show-stats").addEventListener("click", showVMStatistics);
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      hide();
+    });
+    document.body.appendChild(dialog);
+    return dialog;
+  }
 
-    const module = mrubycModule;
-    const runtimeId = activeRuntimeId;
-    const runId = activeRunId + 1;
-    activeRunId = runId;
-    isRunning = true;
-    setStatus("running", "Running bytecode...");
-
-    const runBtn = document.getElementById("run-simulator");
-    if (runBtn) runBtn.disabled = true;
-
-    appendOutput("\n--- Execution Start ---\n", "info");
-
-    let bytecodePtr = 0;
-    try {
-      bytecodePtr = module._malloc(bytecode.length);
-      if (!bytecodePtr) {
-        throw new Error("Memory allocation failed in WebAssembly module.");
-      }
-      module.HEAPU8.set(bytecode, bytecodePtr);
-
-      const result = await module.ccall(
-        "mrbc_wasm_run",
-        "number",
-        ["number", "number"],
-        [bytecodePtr, bytecode.length],
-        { async: true },
-      );
-
-      if (!isRuntimeActive(runtimeId) || activeRunId !== runId) {
-        return;
-      }
-
-      appendOutput(
-        "\n--- Execution End (return: " + result + ") ---\n",
-        "info",
-      );
-
-      if (result === 0) {
-        appendOutput("[SUCCESS] Program completed successfully.\n", "success");
-      } else {
-        appendOutput(
-          "[WARNING] Program returned non-zero: " + result + "\n",
-          "error",
-        );
-      }
-    } catch (error) {
-      if (!isRuntimeActive(runtimeId) || activeRunId !== runId) {
-        return;
-      }
-      appendOutput(
-        "\n[ERROR] Execution failed: " + error.message + "\n",
-        "error",
-      );
-    } finally {
-      if (bytecodePtr) {
-        try {
-          module._free(bytecodePtr);
-        } catch (_error) {
-          void _error;
-        }
-      }
-
-      if (isRuntimeActive(runtimeId) && activeRunId === runId) {
-        isRunning = false;
-        setStatus("ready", "Simulator ready");
-
-        // Recompute the Run Simulator button state based on the current board
-        if (
-          typeof UIManager !== "undefined" &&
-          typeof BoardManager !== "undefined"
-        ) {
-          UIManager.updateSimulatorButton(BoardManager.getCurrentBoard());
-        } else {
-          const runBtn = document.getElementById("run-simulator");
-          if (runBtn) runBtn.disabled = false;
-        }
-      } else {
-        cleanupRuntimeModule(module);
-      }
+  function translatePanel() {
+    const labels = [
+      [".simulator-title", "title", "WebSimulator (Experimental)"],
+      [".simulator-output-title", "output", "Simulator Output"],
+      ["#simulator-stop", "stop", "Stop"],
+      ["#simulator-close", "close", "Close"],
+      ["#simulator-clear", "clear", "Clear"],
+      ["#simulator-show-stats", "showVMStatistics", "Show VM Statistics"],
+    ];
+    for (const [selector, key, fallback] of labels) {
+      panel.querySelector(selector).textContent = t("simulator." + key) || fallback;
     }
+    panel.setAttribute("aria-label", panel.querySelector(".simulator-title").textContent);
+    panel.querySelector("#simulator-output").setAttribute("aria-label",
+      panel.querySelector(".simulator-output-title").textContent);
+  }
+
+  function stop() {
+    const moveFocus = document.activeElement === panel.querySelector("#simulator-stop");
+    terminateWorker();
+    boardLoader.cleanupBoard(null);
+    setStatus("stopped", t("simulator.stopped") || "Stopped");
+    if (moveFocus) panel.querySelector("#simulator-close").focus();
+  }
+
+  function hide() {
+    if (!panel?.open) return;
+    stop();
+    boardLoader.cleanupBoard(panel.querySelector("#simulator-board-ui"));
+    panel.close();
+    if (returnFocus?.isConnected && !returnFocus.disabled) returnFocus.focus();
+    else window.editorView?.focus();
+    returnFocus = null;
+  }
+
+  function showVMStatistics() {
+    if (!ready || busy) return;
+    appendOutput("\n--- VM Statistics ---\n", "info");
+    worker.postMessage({ type: "stats" });
   }
 
   return {
-    /**
-     * Check if the simulator is initialized
-     * @returns {boolean} True if initialized
-     */
-    isInitialized: function () {
-      return initialized;
-    },
+    isInitialized: () => ready,
+    isRunning: () => busy,
+    hide,
+    showVMStatistics,
 
-    /**
-     * Check if the simulator is currently running
-     * @returns {boolean} True if running
-     */
-    isRunning: function () {
-      return isRunning;
-    },
+    async show(boardName, opener = document.activeElement) {
+      const board = BoardManager.getCurrentBoard();
+      if (board?.name !== boardName || !BoardManager.hasSimulatorSupport(board)) return false;
 
-    isRuntimeActive: isRuntimeActive,
-
-    /**
-     * Initialize and show the simulator panel
-     * @param {string} boardName - The board name to load
-     * @returns {Promise<boolean>} True if successful
-     */
-    show: async function (boardName) {
-      // Create panel if it doesn't exist
-      if (!simulatorPanel) {
-        simulatorPanel = createSimulatorPanel();
-        document.body.appendChild(simulatorPanel);
-
-        // Set up event listeners
-        document
-          .getElementById("simulator-close")
-          .addEventListener("click", () => {
-            this.hide();
-          });
-
-        document
-          .getElementById("simulator-clear")
-          .addEventListener("click", () => {
-            clearOutput();
-          });
-
-        document
-          .getElementById("simulator-show-stats")
-          .addEventListener("click", () => {
-            this.showVMStatistics();
-          });
+      panel ??= createPanel();
+      boardLoader ??= new BoardLoader();
+      terminateWorker();
+      const boardUI = panel.querySelector("#simulator-board-ui");
+      boardLoader.cleanupBoard(boardUI);
+      const activeGeneration = generation;
+      if (!panel.open) {
+        returnFocus = opener;
+        panel.showModal();
       }
-
-      simulatorPanel.style.display = "block";
-
-      // Initialize module
-      const success = await initModule();
-      if (!success) {
+      translatePanel();
+      panel.querySelector("#simulator-close").focus();
+      busy = true;
+      setStatus("loading", "Loading simulator...");
+      boardLoader.registerBoard({ id: boardName, path: `boards/${boardName}` });
+      const boardReady = await boardLoader.switchBoard(boardName, boardUI);
+      if (activeGeneration !== generation) return false;
+      if (!boardReady) {
+        fail("Failed to load simulator board: " + boardName);
         return false;
       }
+      return startWorker(boardName, activeGeneration);
+    },
 
-      const boardUIContainer = document.getElementById("simulator-board-ui");
-
-      if (currentBoardName === boardName && boardLoader.isBoardLoaded()) {
-        return true;
-      }
-
-      // Register the board if it has simulator support
-      const boardConfig = BoardManager.getCurrentBoard();
-      if (boardConfig && boardConfig.name === boardName) {
-        boardLoader.registerBoard({
-          id: boardName,
-          name: boardConfig.displayName || boardName,
-          path: `boards/${boardName}`,
-        });
-
-        const boardSuccess = await boardLoader.switchBoard(
-          boardName,
-          boardUIContainer,
-        );
-        if (boardSuccess) {
-          currentBoardName = boardName;
-          appendOutput("[INFO] Board loaded: " + boardName + "\n", "info");
-        } else {
-          appendOutput(
-            "[WARNING] Failed to load board UI for: " + boardName + "\n",
-            "error",
-          );
+    async runFromEditor() {
+      if (!ready || busy || !panel.open) return;
+      const activeGeneration = generation;
+      busy = true;
+      setStatus("loading", "Compiling...");
+      try {
+        const result = await Compiler.compile(window.editorView.state.doc.toString());
+        if (activeGeneration !== generation) return;
+        if (!result.success) {
+          busy = false;
+          appendOutput("[ERROR] " + result.error + "\n", "error");
+          setStatus("error", "Compilation failed");
+          return;
         }
-      }
 
-      return true;
-    },
-
-    /**
-     * Hide the simulator panel and cleanup running processes
-     */
-    hide: function () {
-      if (simulatorPanel) {
-        simulatorPanel.style.display = "none";
-      }
-
-      disposeRuntime();
-
-      if (
-        typeof UIManager !== "undefined" &&
-        typeof BoardManager !== "undefined"
-      ) {
-        UIManager.updateSimulatorButton(BoardManager.getCurrentBoard());
-      }
-    },
-
-    /**
-     * Run the current editor code in the simulator
-     */
-    runFromEditor: async function () {
-      if (!initialized) {
-        UIManager.appendToConsole("Error: Simulator not initialized");
-        return;
-      }
-
-      if (isRunning) {
-        UIManager.appendToConsole("Error: Simulator is already running");
-        return;
-      }
-
-      // Compile the code using the existing compiler
-      const rubyCode = window.editorView.state.doc.toString();
-      const compileResult = await Compiler.compile(rubyCode);
-
-      if (!compileResult.success) {
-        UIManager.appendToConsole("Compile error: " + compileResult.error);
-        appendOutput(
-          "[ERROR] Compilation failed: " + compileResult.error + "\n",
-          "error",
-        );
-        return;
-      }
-
-      appendOutput(
-        "[INFO] Compiled successfully (" +
-          compileResult.compileTime.toFixed(2) +
-          "ms, " +
-          compileResult.size +
-          " bytes)\n",
-        "info",
-      );
-
-      // Run the bytecode
-      await runBytecode(compileResult.bytecode);
-    },
-
-    /**
-     * Show VM statistics in the simulator output
-     */
-    showVMStatistics: function () {
-      if (mrubycModule) {
-        appendOutput("\n--- VM Statistics ---\n", "info");
-        mrubycModule._mrbc_wasm_print_statistics();
-        appendOutput("--- End Statistics ---\n", "info");
-      } else {
-        appendOutput("[ERROR] mruby/c module not loaded.\n", "error");
+        appendOutput("\n--- Execution Start ---\n", "info");
+        setStatus("running", "Running bytecode...");
+        worker.postMessage({ type: "run", bytecode: result.bytecode }, [result.bytecode.buffer]);
+      } catch (error) {
+        if (activeGeneration === generation) fail(error.message);
       }
     },
   };
