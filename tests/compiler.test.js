@@ -66,6 +66,24 @@ it("compiles in-page when Worker construction is blocked", async () => {
   expect(fallback.compile).toHaveBeenCalledWith(fallback.module, "puts 42");
 });
 
+it("bounds in-page initialization and ignores a late runtime after timeout", async () => {
+  let resolveFallback;
+  fallback.factory.mockImplementationOnce(() => new Promise((resolve) => {
+    resolveFallback = resolve;
+  }));
+  const ready = expect(Compiler.initialize()).rejects.toThrow("In-page compiler startup timed out.");
+  await vi.advanceTimersByTimeAsync(60000);
+  await ready;
+  expect(vi.getTimerCount()).toBe(0);
+  resolveFallback(fallback.module);
+  await vi.advanceTimersByTimeAsync(0);
+
+  const retry = Compiler.initialize();
+  expect(workers).toHaveLength(2);
+  workers[1].message({ type: "ready" });
+  await retry;
+});
+
 it("bounds compile, fails affected callers and recovers on a fresh worker", async () => {
   const ready = Compiler.initialize();
   workers[0].message({ type: "ready" });

@@ -2881,9 +2881,6 @@
       });
     }
     async function initializeInPageRuntime() {
-      if (isRuntimeReady(mrbcModule)) {
-        return mrbcModule;
-      }
       const moduleUrl = new URL(MRBC_MODULE_SRC, window.location.href).href;
       const moduleFactory = await loadMrbcFactory(moduleUrl);
       const moduleInstance = await moduleFactory({
@@ -2900,8 +2897,7 @@
       if (!isRuntimeReady(moduleInstance)) {
         throw new Error("mrbc runtime did not expose the required API.");
       }
-      mrbcModule = moduleInstance;
-      return mrbcModule;
+      return moduleInstance;
     }
     async function initializeRuntime() {
       if (workerReady || isRuntimeReady(mrbcModule)) {
@@ -2921,7 +2917,17 @@
             );
           }
         }
-        await initializeInPageRuntime();
+        let timer;
+        try {
+          mrbcModule = await Promise.race([
+            initializeInPageRuntime(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("In-page compiler startup timed out.")), STARTUP_TIMEOUT);
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       })();
       try {
         return await initializationPromise;
