@@ -150,7 +150,7 @@ $(MRUBYC_OUTPUT_DIR):
 	mkdir -p $(MRUBYC_OUTPUT_DIR)
 
 # Build WebAssembly module
-$(MRUBYC_OUTPUT_JS) $(MRUBYC_OUTPUT_WASM) &: $(SRCS) Makefile | mrubyc-autogen $(MRUBYC_OUTPUT_DIR)
+$(MRUBYC_OUTPUT_JS) $(MRUBYC_OUTPUT_WASM) &: $(SRCS) $(wildcard $(MRUBYC_DIR)/mrblib/*.rb) Makefile | mrubyc-autogen $(MRUBYC_OUTPUT_DIR)
 	$(CC) $(MRUBYC_CFLAGS) $(MRUBYC_EMFLAGS) $(SRCS) -o $(MRUBYC_OUTPUT_JS)
 
 # Clean build artifacts
