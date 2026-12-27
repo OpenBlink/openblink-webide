@@ -58,8 +58,11 @@ async function connect(url, exceptions) {
       const details = message.params.exceptionDetails;
       exceptions.push(details.exception?.description ?? details.text);
     }
-    const finish = pending.get(message.id);
-    if (finish) finish(message.error, message.result);
+    for (const [command, finish] of pending) {
+      if (command !== message.id) continue;
+      finish(message.error, message.result);
+      break;
+    }
   });
   socket.addEventListener("close", () => {
     for (const finish of pending.values()) finish({ message: "CDP connection closed" });
