@@ -109,6 +109,11 @@ it("persists the newest checkpoints that fit without trimming in-memory history"
   const newest = HistoryManager.createCheckpoint("newest", { slot: 1 });
   expect(HistoryManager.getHistory().map(({ id }) => id)).toEqual(["old", "recent", newest]);
   expect(report).not.toHaveBeenCalled();
+  expect(JSON.parse(stored).items[0]).toMatchObject({ id: "recent", code: "recent", snapshot: true });
+  expect(HistoryManager.restoreCheckpoint("recent")).toBe("old");
   HistoryManager.initialize();
   expect(HistoryManager.getHistory().map(({ id }) => id)).toEqual(["recent", newest]);
+  expect(HistoryManager.restoreCheckpoint("recent")).toBe("recent");
+  expect(editor.state.doc).toBe("recent");
+  expect(report).toHaveBeenLastCalledWith("history.restoredSnapshot");
 });

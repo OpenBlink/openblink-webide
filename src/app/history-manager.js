@@ -55,11 +55,13 @@ export const HistoryManager = (function () {
             typeof item.code !== "string" ||
             (item.metadata?.slot !== 1 && item.metadata?.slot !== 2)) continue;
         const code = legacy ? Utils.unescapeHtml(item.code) : item.code;
-        const diff = Array.isArray(item.diff) && item.diff.every((entry) =>
+        const snapshot = history.length === 0 && item.snapshot === true;
+        const diff = !snapshot && Array.isArray(item.diff) && item.diff.every((entry) =>
           (entry?.type === "add" || entry?.type === "remove") && typeof entry.content === "string",
         ) ? item.diff : computeDiff(history.at(-1)?.code || "", code);
         seen.add(item.id);
-        history.push({ id: item.id, timestamp: item.timestamp, code, diff, metadata: { slot: item.metadata.slot } });
+        history.push({ id: item.id, timestamp: item.timestamp, code, diff,
+          snapshot, metadata: { slot: item.metadata.slot } });
       }
     } catch (e) {
       log.error("Failed to load history:", e);
@@ -68,14 +70,18 @@ export const HistoryManager = (function () {
   }
 
   function saveHistory() {
-    const items = history.slice();
+    let start = 0;
     for (;;) {
+      const items = history.slice(start);
+      if (items[0] && (start > 0 || items[0].snapshot)) {
+        items[0] = { ...items[0], snapshot: true, diff: undefined };
+      }
       try {
         sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, items }));
         return true;
       } catch (e) {
         if (e.name === "QuotaExceededError" && items.length > 1) {
-          items.shift();
+          start++;
           continue;
         }
         log.error("Failed to save history:", e);
@@ -263,11 +269,12 @@ export const HistoryManager = (function () {
 
       const editor = window.editorView;
       if (!editor || !FileManager.checkUnsavedChanges()) return null;
-      const code = history[checkpointIndex - 1]?.code ?? "";
+      const checkpoint = history[checkpointIndex];
+      const code = checkpoint.snapshot ? checkpoint.code : history[checkpointIndex - 1]?.code ?? "";
       editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: code } });
-      UIManager.appendToConsole(checkpointIndex === 0
-        ? t("history.restoredEmpty")
-        : t("history.restoredBefore", { time: formatTimestamp(history[checkpointIndex].timestamp) }));
+      const message = checkpoint.snapshot ? "history.restoredSnapshot"
+        : checkpointIndex === 0 ? "history.restoredEmpty" : "history.restoredBefore";
+      UIManager.appendToConsole(t(message, { time: formatTimestamp(checkpoint.timestamp) }));
       return code;
     },
 
