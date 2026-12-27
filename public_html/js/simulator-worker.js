@@ -10,8 +10,11 @@ let busy = false;
 let disposeBoardAPI;
 let events = [];
 let nextFlush = 0;
+let flushTimer;
 
 function flush() {
+  clearTimeout(flushTimer);
+  flushTimer = undefined;
   if (events.length === 0) return;
   self.postMessage({ type: "events", events });
   events = [];
@@ -21,7 +24,9 @@ function flush() {
 function emit(event) {
   if (events.length === 500) events.splice(0, 100);
   events.push(event);
-  if (performance.now() >= nextFlush) flush();
+  const delay = nextFlush - performance.now();
+  if (delay <= 0) flush();
+  else if (flushTimer === undefined) flushTimer = setTimeout(flush, delay);
 }
 
 self.addEventListener("message", async ({ data }) => {
