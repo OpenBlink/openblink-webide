@@ -33,6 +33,11 @@
     </p>
 
     <div id="compatibility-warning"></div>
+    <p id="storage-notice" role="status" hidden>
+      <span id="storage-history-notice" data-i18n="storage.historyUnavailable">Build history will not survive a reload.</span>
+      <span id="storage-preferences-notice" data-i18n="storage.preferencesUnavailable">Preferences will not survive a reload.</span>
+      <span data-i18n="storage.editorAvailable">Editing and simulation are still available.</span>
+    </p>
     <div id="loading-overlay" class="loading-overlay">
       <div class="loading-spinner"></div>
       <div class="loading-text">Loading...</div>
@@ -229,26 +234,7 @@
             Function Reference
           </h2>
           <div id="reference-content">
-            <h3>LED Control</h3>
-            <ul>
-              <li>
-                <code>LED.set([255, 0, 0])</code> - Set built-in LED to red
-              </li>
-              <li>
-                <code>LED.set([0, 255, 0])</code> - Set built-in LED to green
-              </li>
-              <li>
-                <code>LED.set([0, 0, 255])</code> - Set built-in LED to blue
-              </li>
-            </ul>
-            <h3>Timer</h3>
-            <ul>
-              <li><code>sleep(seconds)</code> - Wait for specified seconds</li>
-              <li>
-                <code>sleep_ms(milliseconds)</code> - Wait for specified
-                milliseconds
-              </li>
-            </ul>
+            <p data-i18n="reference.loading">Loading reference…</p>
           </div>
         </div>
       </div>

@@ -196,6 +196,9 @@
         try {
           const response = await fetch(url, { signal: controller.signal });
           if (!response.ok) {
+            if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+              return null;
+            }
             throw new Error(`HTTP ${response.status}: ${url}`);
           }
           let result;
@@ -1614,21 +1617,23 @@
         }
       }
       const localizedPath = `boards/${boardName}/reference${suffix}`;
-      let content = await fetchText(localizedPath);
-      if (!content && suffix !== ".md") {
-        content = await fetchText(`boards/${boardName}/reference.md`);
+      const content = await fetchText(localizedPath);
+      if (content || suffix === ".md") {
+        return { content, englishFallback: false };
       }
-      return content;
+      return {
+        content: await fetchText(`boards/${boardName}/reference.md`),
+        englishFallback: true
+      };
     }
     return {
       loadBoards: async function() {
         const boardList = ["xiao-nrf54l15", "m5stamps3"];
         const loaded = await Promise.all(
           boardList.map(async (boardName) => {
-            const [config, sampleCode, reference] = await Promise.all([
+            const [config, sampleCode] = await Promise.all([
               fetchJSON(`boards/${boardName}/config.json`),
-              fetchText(`boards/${boardName}/sample.rb`),
-              fetchLocalizedReference(boardName)
+              fetchText(`boards/${boardName}/sample.rb`)
             ]);
             if (!config) return null;
             return {
@@ -1637,7 +1642,6 @@
               manufacturer: config.manufacturer,
               description: config.description,
               sampleCode: sampleCode || "",
-              reference: reference || "",
               simulator: config.simulator || null
             };
           })
@@ -1658,7 +1662,7 @@
               FileManager.markClean();
             }
           }
-          this.updateReferencePanel(currentBoard);
+          void this.updateReferencePanel(currentBoard);
           UIManager.updateSimulatorButton(currentBoard);
         }
         return boards;
@@ -1694,7 +1698,7 @@
         UIManager.updateSimulatorButton(board);
         const switchMsg = typeof I18n !== "undefined" ? I18n.t("message.boardSwitched", { boardName: board.displayName }) : `Switched to board: ${board.displayName}`;
         UIManager.appendToConsole(switchMsg);
-        await this.updateReferencePanel(board);
+        void this.updateReferencePanel(board);
         return true;
       },
       hasSimulatorSupport: function(board) {
@@ -1704,15 +1708,20 @@
         const referenceContent = document.getElementById("reference-content");
         if (!referenceContent || !board) return;
         const generation = ++referenceGeneration;
-        const localizedReference = await fetchLocalizedReference(board.name);
+        referenceContent.textContent = I18n.t("reference.loading") || "Loading reference\u2026";
+        const { content, englishFallback } = await fetchLocalizedReference(board.name);
         if (generation !== referenceGeneration || board !== currentBoard) return;
-        if (localizedReference) {
-          referenceContent.innerHTML = this.parseMarkdown(localizedReference);
-        } else if (board.reference) {
-          referenceContent.innerHTML = this.parseMarkdown(board.reference);
+        if (content && englishFallback) {
+          const label = document.createElement("p");
+          label.textContent = I18n.t("reference.englishFallback") || "Showing the English reference.";
+          const reference = document.createElement("div");
+          reference.lang = "en";
+          reference.innerHTML = this.parseMarkdown(content);
+          referenceContent.replaceChildren(label, reference);
+        } else if (content) {
+          referenceContent.innerHTML = this.parseMarkdown(content);
         } else {
-          const noDocMsg = typeof I18n !== "undefined" ? I18n.t("reference.noDoc") : "No reference documentation available for this board.";
-          referenceContent.innerHTML = "<p>" + Utils.escapeHtml(noDocMsg) + "</p>";
+          referenceContent.textContent = I18n.t("reference.noDoc") || "No reference documentation available for this board.";
         }
       },
       reloadReferenceForLanguage: async function() {
@@ -3018,41 +3027,30 @@
   window.Compiler = Compiler;
   window.t = t;
   var isInitialized = false;
-  function checkBrowserCompatibility() {
-    function canAccessStorage(name) {
-      try {
-        return Boolean(window[name]);
-      } catch {
-        return false;
-      }
-    }
-    const features = {
-      webAssembly: typeof WebAssembly !== "undefined",
-      localStorage: canAccessStorage("localStorage"),
-      sessionStorage: canAccessStorage("sessionStorage")
-    };
-    const missingFeatures = Object.entries(features).filter(([_, supported]) => !supported).map(([name, _]) => name);
-    if (missingFeatures.length > 0) {
-      showCompatibilityWarning(missingFeatures);
+  function canAccessStorage(name) {
+    try {
+      return Boolean(window[name]);
+    } catch {
+      return false;
     }
   }
-  function showCompatibilityWarning(missingFeatures) {
+  function checkBrowserCompatibility() {
+    if (typeof WebAssembly === "undefined") {
+      showCompatibilityWarning();
+    }
+    const history = document.getElementById("storage-history-notice");
+    const preferences = document.getElementById("storage-preferences-notice");
+    const notice = document.getElementById("storage-notice");
+    if (history && preferences && notice) {
+      history.hidden = canAccessStorage("sessionStorage");
+      preferences.hidden = canAccessStorage("localStorage");
+      notice.hidden = history.hidden && preferences.hidden;
+      notice.querySelector('[data-i18n="storage.editorAvailable"]').hidden = typeof WebAssembly === "undefined";
+    }
+  }
+  function showCompatibilityWarning() {
     const warningDiv = document.getElementById("compatibility-warning");
     if (!warningDiv) return;
-    const featureKeyMap = {
-      webAssembly: "compatibility.feature.webAssembly",
-      localStorage: "compatibility.feature.localStorage",
-      sessionStorage: "compatibility.feature.sessionStorage"
-    };
-    const fallbackNames = {
-      webAssembly: "WebAssembly",
-      localStorage: "Local Storage",
-      sessionStorage: "Session Storage"
-    };
-    const missingNames = missingFeatures.map((f) => {
-      const translated = t(featureKeyMap[f]);
-      return translated && translated !== featureKeyMap[f] ? translated : fallbackNames[f] || f;
-    });
     const warningTitle = t("compatibility.warning.title") || "Browser Compatibility Warning";
     const warningMessage = t("compatibility.warning.message") || "Your browser does not support the following required features:";
     const warningSuggestion = t("compatibility.warning.suggestion") || "Please use a compatible browser such as Chrome or Edge.";
@@ -3061,7 +3059,7 @@
       <strong>${Utils.escapeHtml(warningTitle)}</strong>
       <p>${Utils.escapeHtml(warningMessage)}</p>
       <ul>
-        ${missingNames.map((name) => `<li>${Utils.escapeHtml(name)}</li>`).join("")}
+        <li>${Utils.escapeHtml(t("compatibility.feature.webAssembly") || "WebAssembly")}</li>
       </ul>
       <p>${Utils.escapeHtml(warningSuggestion)}</p>
     </div>

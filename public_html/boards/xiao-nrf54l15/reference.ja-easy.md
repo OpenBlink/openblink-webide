@@ -1,6 +1,6 @@
 # 🌟 XIAO nRF54L15 つかいかた
 
-## 🌈 6x10 RGB MATRIX for XIAO
+## 🌈 XIAO の 6×10 の ひかる マトリクス
 
 ### PIXELS.set(index, r, g, b)
 

@@ -81,6 +81,10 @@ export const NetUtils = (function () {
         const response = await fetch(url, { signal: controller.signal });
 
         if (!response.ok) {
+          if (response.status >= 400 && response.status < 500 &&
+              response.status !== 408 && response.status !== 429) {
+            return null;
+          }
           throw new Error(`HTTP ${response.status}: ${url}`);
         }
 

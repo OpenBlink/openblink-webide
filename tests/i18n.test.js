@@ -14,11 +14,14 @@ it("defines the same keys in all five locales and localizes connection and histo
     "simulator.ready", "simulator.executionStart", "simulator.executionEnd", "simulator.matrix",
     "simulator.truncated", "simulator.statsWhenIdle", "history.clear", "history.confirmClear",
     "editor.filenameLabel", "editor.codeLabel", "editor.confirmDiscard",
+    "reference.loading", "reference.englishFallback",
+    "storage.historyUnavailable", "storage.preferencesUnavailable", "storage.editorAvailable",
   ]));
   for (const locale of Object.values(translations)) {
     expect(Object.keys(locale).sort()).toEqual(keys);
     for (const key of keys) {
-      if (key.startsWith("history.") || key.startsWith("simulator.") || key === "status.unavailable" ||
+      if (key.startsWith("history.") || key.startsWith("simulator.") ||
+          key.startsWith("storage.") || key.startsWith("reference.") || key === "status.unavailable" ||
           key === "build.buildAndBlink" || key === "device.noKnownDevices") {
         expect(locale[key].trim(), key).not.toBe("");
       }

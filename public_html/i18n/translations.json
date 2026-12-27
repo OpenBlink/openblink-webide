@@ -38,6 +38,11 @@
 
     "reference.title": "Function Reference",
     "reference.noDoc": "No reference documentation available for this board.",
+    "reference.loading": "Loading reference…",
+    "reference.englishFallback": "Showing the English reference.",
+    "storage.historyUnavailable": "Build history will not survive a reload.",
+    "storage.preferencesUnavailable": "Preferences will not survive a reload.",
+    "storage.editorAvailable": "Editing and simulation are still available.",
 
     "language.selector": "Language",
 
@@ -187,6 +192,11 @@
 
     "reference.title": "函数参考",
     "reference.noDoc": "此开发板暂无参考文档。",
+    "reference.loading": "正在加载参考文档…",
+    "reference.englishFallback": "当前显示英文参考文档。",
+    "storage.historyUnavailable": "重新加载后，构建历史不会保留。",
+    "storage.preferencesUnavailable": "重新加载后，偏好设置不会保留。",
+    "storage.editorAvailable": "仍可编辑和运行模拟器。",
 
     "language.selector": "语言",
 
@@ -336,6 +346,11 @@
 
     "reference.title": "函式參考",
     "reference.noDoc": "此開發板暫無參考文件。",
+    "reference.loading": "正在載入參考文件…",
+    "reference.englishFallback": "目前顯示英文參考文件。",
+    "storage.historyUnavailable": "重新載入後，建置記錄不會保留。",
+    "storage.preferencesUnavailable": "重新載入後，偏好設定不會保留。",
+    "storage.editorAvailable": "仍可編輯及執行模擬器。",
 
     "language.selector": "語言",
 
@@ -485,6 +500,11 @@
 
     "reference.title": "関数リファレンス",
     "reference.noDoc": "このボードのリファレンスドキュメントはありません。",
+    "reference.loading": "リファレンスを読み込み中…",
+    "reference.englishFallback": "英語版のリファレンスを表示しています。",
+    "storage.historyUnavailable": "再読み込みするとビルド履歴は保持されません。",
+    "storage.preferencesUnavailable": "再読み込みすると設定は保持されません。",
+    "storage.editorAvailable": "編集とシミュレータは引き続き利用できます。",
 
     "language.selector": "言語",
 
@@ -634,6 +654,11 @@
 
     "reference.title": "📖 つかいかた",
     "reference.noDoc": "このボードの つかいかたは まだ ありません。",
+    "reference.loading": "つかいかたを よみこんでいます…",
+    "reference.englishFallback": "えいごの つかいかたを ひょうじしています。",
+    "storage.historyUnavailable": "ページを よみこみなおすと、ビルドの きろくが きえます。",
+    "storage.preferencesUnavailable": "ページを よみこみなおすと、せっていが きえます。",
+    "storage.editorAvailable": "コードを かいたり、シミュレータを つかったり できます。",
 
     "language.selector": "🌐 ことば",
 
