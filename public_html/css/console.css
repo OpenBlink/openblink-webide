@@ -38,6 +38,10 @@
   word-wrap: break-word;
 }
 
+#consoleOutput .device-console-line {
+  white-space: pre-wrap;
+}
+
 #consoleOutput div::before {
   content: ">";
   margin-right: 8px;

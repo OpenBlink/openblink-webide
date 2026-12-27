@@ -177,6 +177,7 @@ export const BoardManager = (function () {
 
       if (content && englishFallback) {
         const label = document.createElement("p");
+        label.className = "info-banner";
         label.textContent = I18n.t("reference.englishFallback") || "Showing the English reference.";
         const reference = document.createElement("div");
         reference.lang = "en";

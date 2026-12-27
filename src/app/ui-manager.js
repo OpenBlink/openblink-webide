@@ -79,11 +79,11 @@ export const UIManager = (function () {
   }
 
   return {
-    appendToConsole: function (message) {
+    appendToConsole: function (message, { verbatim = false } = {}) {
       if (message === undefined || message === null) {
         return;
       }
-      const msgStr = String(message).trim();
+      const msgStr = verbatim ? String(message) : String(message).trim();
       if (msgStr === "") {
         return;
       }
@@ -91,6 +91,7 @@ export const UIManager = (function () {
       if (!consoleOutput) return;
 
       const line = document.createElement("div");
+      if (verbatim) line.className = "device-console-line";
       line.textContent = msgStr;
       consoleOutput.appendChild(line);
       // Cap the console to keep the DOM small during long sessions.

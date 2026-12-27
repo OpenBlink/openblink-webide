@@ -29,6 +29,19 @@ it("defines the same keys in all five locales and localizes connection and histo
   }
 });
 
+it("localizes BLE operation logs without losing interpolation parameters", () => {
+  const keys = Object.keys(translations.en).filter((key) => key.startsWith("ble."));
+  expect(keys).toHaveLength(14);
+  const placeholders = (text) => (text.match(/\{\w+\}/g) || []).sort();
+  for (const [language, locale] of Object.entries(translations)) {
+    for (const key of keys) {
+      expect(locale[key].trim(), `${language}: ${key}`).not.toBe("");
+      expect(placeholders(locale[key])).toEqual(placeholders(translations.en[key]));
+      if (language !== "en") expect(locale[key]).not.toBe(translations.en[key]);
+    }
+  }
+});
+
 it("preserves Chinese region tags and handles denied storage on init and locale changes", async () => {
   const accessibleLabels = ["editor.filenameLabel", "editor.codeLabel"].map((key) => ({
     getAttribute: () => key,

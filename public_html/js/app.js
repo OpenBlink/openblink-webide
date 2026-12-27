@@ -1713,6 +1713,7 @@
         if (generation !== referenceGeneration || board !== currentBoard) return;
         if (content && englishFallback) {
           const label = document.createElement("p");
+          label.className = "info-banner";
           label.textContent = I18n.t("reference.englishFallback") || "Showing the English reference.";
           const reference = document.createElement("div");
           reference.lang = "en";
@@ -1862,17 +1863,18 @@
       return 2;
     }
     return {
-      appendToConsole: function(message) {
+      appendToConsole: function(message, { verbatim = false } = {}) {
         if (message === void 0 || message === null) {
           return;
         }
-        const msgStr = String(message).trim();
+        const msgStr = verbatim ? String(message) : String(message).trim();
         if (msgStr === "") {
           return;
         }
         const consoleOutput = document.getElementById("consoleOutput");
         if (!consoleOutput) return;
         const line = document.createElement("div");
+        if (verbatim) line.className = "device-console-line";
         line.textContent = msgStr;
         consoleOutput.appendChild(line);
         while (consoleOutput.childElementCount > MAX_CONSOLE_LINES) {
@@ -3164,6 +3166,8 @@
     });
   }
   function setupEventWiring() {
+    const logBle = (key, params) => UIManager.appendToConsole(t(key, params) || key);
+    const logBleError = (key, error) => logBle(key, { message: ErrorHandler.getErrorMessage(error) });
     EventBus.on("UI:CONNECT_CLICKED", () => {
       BLEStateMachine.connect();
     });
@@ -3172,8 +3176,7 @@
     });
     EventBus.on("UI:BUILD_CLICKED", async () => {
       if (!BLEStateMachine.isConnected()) {
-        const msg = t("error.notConnected") || "Not connected to device";
-        UIManager.appendToConsole("Error: " + msg);
+        UIManager.appendToConsole(t("error.notConnected") || "Not connected to device");
         return;
       }
       UIManager.setRunButtonEnabled(false);
@@ -3217,9 +3220,10 @@
     });
     EventBus.on("BLE:STATE_CHANGED", ({ to }) => {
       UIManager.updateConnectionStatus(to.toLowerCase());
+      if (to === BLEState.CONNECTING) logBle("status.connecting");
     });
     EventBus.on("BLE:CONNECTED", ({ deviceName }) => {
-      UIManager.appendToConsole("Connected to device: " + deviceName);
+      logBle("ble.connected", { deviceName });
       UIManager.refreshKnownDevices().catch((err) => {
         Logger.scope("main").warn(
           "refreshKnownDevices failed on connect:",
@@ -3228,7 +3232,7 @@
       });
     });
     EventBus.on("BLE:DISCONNECTED", () => {
-      UIManager.appendToConsole("Disconnected from device.");
+      logBle("ble.disconnected");
       UIManager.refreshKnownDevices().catch((err) => {
         Logger.scope("main").warn(
           "refreshKnownDevices failed on disconnect:",
@@ -3239,9 +3243,9 @@
     EventBus.on("BLE:CONNECT_FAILED", ({ error }) => {
       UIManager.updateConnectionStatus(BLEStateMachine.getState().toLowerCase());
       if (error.name === "NotFoundError") {
-        UIManager.appendToConsole("Connection cancelled: No device selected");
+        logBle("ble.cancelled");
       } else {
-        UIManager.appendToConsole(ErrorHandler.getErrorMessage(error));
+        logBleError("ble.connectFailed", error);
       }
     });
     EventBus.on("BLE:AVAILABILITY_CHANGED", ({ available }) => {
@@ -3256,43 +3260,43 @@
       });
     });
     EventBus.on("BLE:RECONNECTING", ({ attempt, maxAttempts, delay }) => {
-      UIManager.appendToConsole(
-        "Attempting to reconnect (" + attempt + "/" + maxAttempts + ") in " + delay + "ms..."
-      );
+      logBle("ble.reconnecting", { attempt, maxAttempts, delay });
     });
     EventBus.on("BLE:RECONNECT_FAILED", () => {
-      UIManager.appendToConsole(
-        "Max reconnection attempts reached. Please reconnect manually."
-      );
+      logBle("ble.reconnectFailed");
     });
     EventBus.on("BLE:CONSOLE_MESSAGE", ({ message }) => {
-      UIManager.appendToConsole(message);
+      UIManager.appendToConsole(message, { verbatim: true });
     });
     let lastLoggedProgress = -1;
     EventBus.on("BLE:TRANSFER_STARTED", () => {
       lastLoggedProgress = -1;
-      UIManager.appendToConsole("Starting firmware transfer...");
+      logBle("ble.transferStarted");
     });
     EventBus.on("BLE:TRANSFER_PROGRESS", ({ sent, total }) => {
       const progress = Math.round(sent / total * 100);
       if ((progress % 10 === 0 || progress === 100) && progress !== lastLoggedProgress) {
         lastLoggedProgress = progress;
-        UIManager.appendToConsole(
-          "Transfer progress: " + progress + "% (" + sent + "/" + total + ")"
-        );
+        logBle("ble.transferProgress", { progress, sent, total });
       }
     });
     EventBus.on("BLE:TRANSFER_COMPLETE", () => {
-      UIManager.appendToConsole("Firmware transfer complete!");
+      logBle("ble.transferComplete");
     });
     EventBus.on("BLE:TRANSFER_FAILED", ({ error }) => {
-      UIManager.appendToConsole("Transfer error: " + error.message);
+      logBleError("ble.transferFailed", error);
     });
     EventBus.on("BLE:RESET_SENT", () => {
-      UIManager.appendToConsole("Send [R]eset Complete");
+      logBle("ble.resetSent");
+    });
+    EventBus.on("BLE:RESET_FAILED", ({ error }) => {
+      logBleError("ble.resetFailed", error);
     });
     EventBus.on("BLE:RELOAD_SENT", () => {
-      UIManager.appendToConsole("Send re[L]oad Complete");
+      logBle("ble.reloadSent");
+    });
+    EventBus.on("BLE:RELOAD_FAILED", ({ error }) => {
+      logBleError("ble.reloadFailed", error);
     });
   }
   function setupLanguageSelector() {
