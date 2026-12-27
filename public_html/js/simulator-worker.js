@@ -9,6 +9,7 @@ let vm;
 let busy = false;
 let disposeBoardAPI;
 let events = [];
+let truncated = false;
 let nextFlush = 0;
 let flushTimer;
 
@@ -16,13 +17,17 @@ function flush() {
   clearTimeout(flushTimer);
   flushTimer = undefined;
   if (events.length === 0) return;
-  self.postMessage({ type: "events", events });
+  self.postMessage(truncated ? { type: "events", events, truncated } : { type: "events", events });
   events = [];
+  truncated = false;
   nextFlush = performance.now() + 32;
 }
 
 function emit(event) {
-  if (events.length === 500) events.splice(0, 100);
+  if (events.length === 500) {
+    const dropped = events.splice(0, 100);
+    truncated ||= dropped.some(({ type }) => type === "stdout" || type === "stderr");
+  }
   events.push(event);
   const delay = nextFlush - performance.now();
   if (delay <= 0) flush();

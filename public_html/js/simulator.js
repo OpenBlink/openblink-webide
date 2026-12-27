@@ -24,11 +24,15 @@ const Simulator = (function () {
     appendOutput("\n--- " + label(key, fallback, params) + " ---\n", "info");
   }
 
+  function showTruncationNotice() {
+    panel.querySelector("#simulator-truncated").hidden = false;
+  }
+
   function appendOutput(text, className) {
     const output = panel.querySelector("#simulator-output");
     const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [];
     if (output.childElementCount + lines.length > MAX_OUTPUT_LINES) {
-      panel.querySelector("#simulator-truncated").hidden = false;
+      showTruncationNotice();
     }
     const fragment = document.createDocumentFragment();
     for (const line of lines.slice(-MAX_OUTPUT_LINES)) {
@@ -113,6 +117,7 @@ const Simulator = (function () {
               settleStartup = null;
               break;
             case "events":
+              if (data.truncated) showTruncationNotice();
               handleEvents(data.events);
               break;
             case "done": {
