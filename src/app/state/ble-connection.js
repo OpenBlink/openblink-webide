@@ -4,6 +4,7 @@
  */
 
 import { Config } from "../config.js";
+import { BLEProtocol } from "../ble-protocol.js";
 import { Logger } from "../logger.js";
 import { BLECommandQueue } from "./ble-command-queue.js";
 
@@ -12,13 +13,13 @@ import { BLECommandQueue } from "./ble-command-queue.js";
  *
  * Responsibilities:
  *   - Connect to a BluetoothDevice, obtain service + characteristics, negotiate MTU
- *   - Start/stop console notifications via BLECommandQueue
+ *   - Start console notifications via BLECommandQueue and own listener removal
  *   - Provide AbortSignal-aware helpers so callers can cancel mid-flight
  *   - Schedule exponential-backoff reconnects (clearing any previous timer first)
  *
  * Public API:
  *   BLEConnection.establish(device, signal)          → Promise<ConnectionResult>
- *   BLEConnection.tearDown(device)                   → Promise<void>
+ *   BLEConnection.tearDown(device)
  *   BLEConnection.scheduleReconnect(device, attempt, signal, onConnected, onFailed)
  */
 export const BLEConnection = (function () {
@@ -27,6 +28,7 @@ export const BLEConnection = (function () {
 
   /** @type {WeakMap<BluetoothRemoteGATTCharacteristic, Function>} */
   const consoleHandlers = new WeakMap();
+  const establishments = new WeakMap();
 
   /**
    * Validate that a characteristic has the expected properties.
@@ -58,9 +60,11 @@ export const BLEConnection = (function () {
       });
       const deviceMTU = dataView.getUint16(0, true);
       const effective = deviceMTU - 3;
+      BLEProtocol.validateMTU(effective);
       log.info(`Negotiated MTU: ${effective} (raw=${deviceMTU})`);
       return effective;
     } catch (err) {
+      if (err.name === "TimeoutError" || err.name === "AbortError") throw err;
       log.warn("MTU negotiation failed, using default:", err.message);
       return Config.ble.defaultMTU;
     }
@@ -73,6 +77,7 @@ export const BLEConnection = (function () {
    * @param {Function} onMessage - Called with decoded string on each notification
    */
   async function _startNotifications(consoleChar, onMessage) {
+    _removeConsoleHandler(consoleChar);
     const handler = (event) => {
       const value = textDecoder.decode(event.target.value);
       if (onMessage) onMessage(value);
@@ -87,25 +92,16 @@ export const BLEConnection = (function () {
   }
 
   /**
-   * Remove the console notification handler and stop notifications.
+   * Remove the console notification handler.
    * Safe to call multiple times (idempotent).
    * @param {BluetoothRemoteGATTCharacteristic} consoleChar
    */
-  async function _stopNotifications(consoleChar) {
+  function _removeConsoleHandler(consoleChar) {
     if (!consoleChar) return;
     const handler = consoleHandlers.get(consoleChar);
     if (handler) {
       consoleChar.removeEventListener("characteristicvaluechanged", handler);
       consoleHandlers.delete(consoleChar);
-    }
-    try {
-      await BLECommandQueue.enqueueNotify(consoleChar, {
-        start: false,
-        label: "stopNotifications",
-        timeout: Config.timeouts.bleNotificationStart,
-      });
-    } catch (err) {
-      log.warn("stopNotifications failed (ignored):", err.message);
     }
   }
 
@@ -169,8 +165,39 @@ export const BLEConnection = (function () {
    * @returns {Promise<{device, programChar, mtuChar, consoleChar, mtu}>}
    */
   async function establish(device, signal, onConsoleMessage) {
-    _checkSignalAborted(signal);
+    const previous = establishments.get(device);
+    const attempt = (async () => {
+      if (previous) await previous.catch(() => {});
+      return _establish(device, signal, onConsoleMessage);
+    })();
+    establishments.set(device, attempt);
+    try {
+      return await attempt;
+    } finally {
+      if (establishments.get(device) === attempt) establishments.delete(device);
+    }
+  }
 
+  async function _establish(device, signal, onConsoleMessage) {
+    _checkSignalAborted(signal);
+    let consoleChar;
+    const onAbort = () => tearDown(device, consoleChar);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const result = await _discover(device, signal, onConsoleMessage, (characteristic) => {
+        consoleChar = characteristic;
+      });
+      _checkSignalAborted(signal);
+      return result;
+    } catch (error) {
+      tearDown(device, consoleChar);
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async function _discover(device, signal, onConsoleMessage, setConsoleChar) {
     log.info("Connecting to", device.name);
     const server = await device.gatt.connect();
     _checkSignalAborted(signal);
@@ -201,12 +228,15 @@ export const BLEConnection = (function () {
 
     // Phase 3G: full GATT dump when debug logging is enabled (?debug=ble)
     await _dumpGATTStructure(server, signal);
+    _checkSignalAborted(signal);
 
     const mtu = await _negotiateMTU(mtuChar);
     _checkSignalAborted(signal);
 
+    setConsoleChar(consoleChar);
     await _startNotifications(consoleChar, onConsoleMessage);
     _checkSignalAborted(signal);
+    if (!server.connected) throw new Error("GATT disconnected during setup");
 
     log.info(`Connected: ${device.name}, MTU=${mtu}`);
     return { device, programChar, mtuChar, consoleChar, mtu };
@@ -214,18 +244,16 @@ export const BLEConnection = (function () {
 
   /**
    * Tear down a GATT connection cleanly.
-   * Stops notifications and disconnects.
+   * Removes the notification listener; disconnecting stops notifications.
    * @param {BluetoothDevice} device
    * @param {BluetoothRemoteGATTCharacteristic} [consoleChar]
-   * @returns {Promise<void>}
    */
-  async function tearDown(device, consoleChar) {
-    if (consoleChar) {
-      await _stopNotifications(consoleChar);
-    }
-    BLECommandQueue.clear({ reason: "tearDown" });
-    if (device && device.gatt && device.gatt.connected) {
-      device.gatt.disconnect();
+  function tearDown(device, consoleChar) {
+    _removeConsoleHandler(consoleChar);
+    try {
+      if (device?.gatt?.connected) device.gatt.disconnect();
+    } catch (error) {
+      log.warn("GATT disconnect failed:", error.message);
     }
   }
 
@@ -244,19 +272,14 @@ export const BLEConnection = (function () {
         return;
       }
 
-      const timer = setTimeout(() => {
-        log.warn(`awaitDisconnect: timeout after ${timeoutMs}ms`);
-        resolve("timeout");
-      }, timeoutMs);
-
-      const handler = () => {
+      const settle = (outcome) => {
         clearTimeout(timer);
-        resolve("event");
+        device.removeEventListener("gattserverdisconnected", handler);
+        resolve(outcome);
       };
-
-      device.addEventListener("gattserverdisconnected", handler, {
-        once: true,
-      });
+      const handler = () => settle("event");
+      const timer = setTimeout(() => settle("timeout"), timeoutMs);
+      device.addEventListener("gattserverdisconnected", handler);
     });
   }
 
@@ -295,8 +318,13 @@ export const BLEConnection = (function () {
       }
       try {
         const result = await establish(device, signal, onConsoleMessage);
+        if (signal?.aborted) {
+          tearDown(result.device, result.consoleChar);
+          return;
+        }
         onConnected(result);
       } catch (err) {
+        if (signal?.aborted) return;
         log.warn(`Reconnect attempt ${attempt} failed:`, err.message);
         onFailed(err);
       }

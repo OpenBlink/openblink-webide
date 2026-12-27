@@ -110,7 +110,7 @@ export const I18n = (function () {
       }
     });
 
-    document.documentElement.lang = currentLanguage.split("-")[0];
+    document.documentElement.lang = currentLanguage === "ja-easy" ? "ja" : currentLanguage;
   }
 
   function getTranslation(key) {

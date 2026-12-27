@@ -9,7 +9,6 @@ import globals from "globals";
 const legacyScriptGlobals = {
   ...globals.browser,
   Module: "readonly",
-  createMrubycModule: "readonly",
   t: "readonly",
   UIManager: "readonly",
   BoardManager: "readonly",
@@ -57,6 +56,16 @@ export default [
     },
   },
   {
+    files: [
+      "public_html/js/simulator-worker.js",
+      "public_html/boards/xiao-nrf54l15/api-definitions.js",
+    ],
+    languageOptions: {
+      sourceType: "module",
+      globals: globals.worker,
+    },
+  },
+  {
     files: ["src/app/**/*.js"],
     languageOptions: {
       ecmaVersion: 2022,
@@ -65,7 +74,6 @@ export default [
         ...globals.browser,
         // Provided by the dynamically loaded classic scripts.
         Simulator: "readonly",
-        createMrubycModule: "readonly",
       },
     },
     rules: {

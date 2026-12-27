@@ -144,30 +144,26 @@ Follow the steps below to clone the repository and initialize its submodules:
 ```console
 $ git clone https://github.com/OpenBlink/openblink-webide.git
 $ cd openblink-webide
-$ git submodule init
-$ git submodule update
+$ git submodule update --init --recursive
 ```
 
-2. Install and Activate Emscripten in the `emsdk` Directory
+2. Install and activate Emscripten in `vendor/emsdk`
 
 ```console
-$ cd emsdk
-emsdk $ ./emsdk install 5.0.7
-emsdk $ ./emsdk activate 5.0.7
-emsdk $ source ./emsdk_env.sh
-emsdk $ cd ..
+$ vendor/emsdk/emsdk install 7.0.5
+$ vendor/emsdk/emsdk activate 7.0.5
 ```
 
-3. Install Node.js Dependencies
+3. Install Node.js dependencies (see `engines` in `package.json`; CI uses Node.js 26)
 
 ```console
-$ npm install
+$ npm ci
 ```
 
-4. Build mrbc, mrubyc, and CodeMirror
+4. Build mrbc, mrubyc, and CodeMirror with GNU Make 4.3+ and Ruby 3+ with Ripper (CI uses Ruby 4.0)
 
 ```console
-$ make all
+$ source vendor/emsdk/emsdk_env.sh && make all
 ```
 
 This builds mrbc (mruby bytecode compiler), mrubyc (mruby/c VM for WebSimulator), and CodeMirror from npm packages. The build outputs are placed in `public_html/mrbc/`, `public_html/mrubyc/`, and `public_html/codemirror/`.
@@ -335,30 +331,26 @@ public_html $ python3 -m http.server 8000
 ```console
 $ git clone https://github.com/OpenBlink/openblink-webide.git
 $ cd openblink-webide
-$ git submodule init
-$ git submodule update
+$ git submodule update --init --recursive
 ```
 
-2. 在 `emsdk` 目录中安装并激活 Emscripten
+2. 在 `vendor/emsdk` 目录中安装并激活 Emscripten
 
 ```console
-$ cd emsdk
-emsdk $ ./emsdk install 5.0.7
-emsdk $ ./emsdk activate 5.0.7
-emsdk $ source ./emsdk_env.sh
-emsdk $ cd ..
+$ vendor/emsdk/emsdk install 7.0.5
+$ vendor/emsdk/emsdk activate 7.0.5
 ```
 
-3. 安装 Node.js 依赖
+3. 安装 Node.js 依赖（版本要求见 `package.json` 中的 `engines`；CI 使用 Node.js 26）
 
 ```console
-$ npm install
+$ npm ci
 ```
 
-4. 构建 mrbc、mrubyc 和 CodeMirror
+4. 使用 GNU Make 4.3+ 和带 Ripper 的 Ruby 3+ 构建 mrbc、mrubyc 和 CodeMirror（CI 使用 Ruby 4.0）
 
 ```console
-$ make all
+$ source vendor/emsdk/emsdk_env.sh && make all
 ```
 
 此命令同时构建 mrbc（mruby 字节码编译器）、mrubyc（用于 WebSimulator 的 mruby/c VM）和 CodeMirror（从 npm 包构建）。构建输出分别放置在 `public_html/mrbc/`、`public_html/mrubyc/` 和 `public_html/codemirror/` 目录中。
@@ -511,30 +503,26 @@ public_html $ python3 -m http.server 8000
 ```console
 $ git clone https://github.com/OpenBlink/openblink-webide.git
 $ cd openblink-webide
-$ git submodule init
-$ git submodule update
+$ git submodule update --init --recursive
 ```
 
-2. `emsdk` ディレクトリで Emscripten をインストールして有効化
+2. `vendor/emsdk` ディレクトリで Emscripten をインストールして有効化
 
 ```console
-$ cd emsdk
-emsdk $ ./emsdk install 5.0.7
-emsdk $ ./emsdk activate 5.0.7
-emsdk $ source ./emsdk_env.sh
-emsdk $ cd ..
+$ vendor/emsdk/emsdk install 7.0.5
+$ vendor/emsdk/emsdk activate 7.0.5
 ```
 
-3. Node.js 依存関係のインストール
+3. Node.js 依存関係のインストール（対応バージョンは `package.json` の `engines` を参照。CI は Node.js 26 を使用）
 
 ```console
-$ npm install
+$ npm ci
 ```
 
-4. mrbc、mrubyc、CodeMirror をビルド
+4. GNU Make 4.3 以降と Ripper を備えた Ruby 3 以降で mrbc、mrubyc、CodeMirror をビルド（CI は Ruby 4.0 を使用）
 
 ```console
-$ make all
+$ source vendor/emsdk/emsdk_env.sh && make all
 ```
 
 このコマンドで mrbc（mruby バイトコードコンパイラ）、mrubyc（WebSimulator 用 mruby/c VM）、CodeMirror（npm パッケージからビルド）のすべてがビルドされます。ビルド出力は `public_html/mrbc/`、`public_html/mrubyc/`、`public_html/codemirror/` に配置されます。

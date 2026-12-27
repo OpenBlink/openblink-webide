@@ -58,7 +58,7 @@ MRUBYC_EMFLAGS = -s WASM=1 \
                  -s EXPORT_ES6=1 \
                  -s EXPORT_NAME='createMrubycModule' \
                  -s FILESYSTEM=0 \
-                 -s ENVIRONMENT='web' \
+                 -s ENVIRONMENT='web,worker' \
                  -s EXIT_RUNTIME=0 \
                  -s DYNAMIC_EXECUTION=0 \
                  -s TEXTDECODER=2 \
@@ -128,7 +128,7 @@ mrbc: check-emcc
 
 # Build mrubyc (mruby/c VM). The autogen step regenerates mrblib.c with the
 # host mrbc, so it depends on the mrbc build.
-mrubyc: check-emcc mrubyc-autogen $(MRUBYC_OUTPUT_DIR) $(MRUBYC_OUTPUT_JS)
+mrubyc: $(MRUBYC_OUTPUT_JS) $(MRUBYC_OUTPUT_WASM)
 	@echo "mrubyc build complete. Output: public_html/mrubyc/"
 
 # Build CodeMirror and app bundles
@@ -150,7 +150,7 @@ $(MRUBYC_OUTPUT_DIR):
 	mkdir -p $(MRUBYC_OUTPUT_DIR)
 
 # Build WebAssembly module
-$(MRUBYC_OUTPUT_JS): $(SRCS) Makefile | $(MRUBYC_OUTPUT_DIR)
+$(MRUBYC_OUTPUT_JS) $(MRUBYC_OUTPUT_WASM) &: $(SRCS) $(wildcard $(MRUBYC_DIR)/mrblib/*.rb) Makefile | mrubyc-autogen $(MRUBYC_OUTPUT_DIR)
 	$(CC) $(MRUBYC_CFLAGS) $(MRUBYC_EMFLAGS) $(SRCS) -o $(MRUBYC_OUTPUT_JS)
 
 # Clean build artifacts
@@ -176,7 +176,8 @@ clean-codemirror:
 	rm -f public_html/js/app.js public_html/js/compiler-worker.js
 
 # Rebuild
-rebuild: clean-all all
+rebuild:
+	$(MAKE) clean-all && $(MAKE) all
 
 # Help
 help:

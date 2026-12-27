@@ -49,9 +49,6 @@ export function compileSource(mrbcModule, rubyCode) {
   const sourceFileName = "temp.rb";
   const outputFileName = "temp.mrb";
 
-  tryUnlink(mrbcModule.FS, outputFileName);
-  mrbcModule.FS.writeFile(sourceFileName, rubyCode);
-
   const args = ["mrbc", "--remove-lv", "-o", outputFileName, sourceFileName];
   const argc = args.length;
 
@@ -59,6 +56,7 @@ export function compileSource(mrbcModule, rubyCode) {
   let argPointers = [];
 
   try {
+    mrbcModule.FS.writeFile(sourceFileName, rubyCode);
     argv = mrbcModule._malloc(args.length * 4);
     if (!argv) {
       throw new Error("Failed to allocate compiler argv.");
@@ -69,8 +67,8 @@ export function compileSource(mrbcModule, rubyCode) {
       if (!ptr) {
         throw new Error("Failed to allocate compiler argument.");
       }
-      mrbcModule.stringToUTF8(arg, ptr, arg.length + 1);
       argPointers.push(ptr);
+      mrbcModule.stringToUTF8(arg, ptr, arg.length + 1);
     }
 
     for (let i = 0; i < argPointers.length; i++) {
@@ -99,6 +97,8 @@ export function compileSource(mrbcModule, rubyCode) {
       size: mrbContent.length,
     };
   } finally {
+    tryUnlink(mrbcModule.FS, sourceFileName);
+    tryUnlink(mrbcModule.FS, outputFileName);
     if (argPointers.length > 0) {
       argPointers.forEach((ptr) => mrbcModule._free(ptr));
     }

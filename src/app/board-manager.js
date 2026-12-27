@@ -15,6 +15,7 @@ export const BoardManager = (function () {
 
   let boards = [];
   let currentBoard = null;
+  let referenceGeneration = 0;
 
   async function fetchJSON(url) {
     return NetUtils.fetchWithRetry(url, { parseAs: "json", useCache: true });
@@ -136,6 +137,7 @@ export const BoardManager = (function () {
       }
 
       currentBoard = board;
+      FileManager.invalidatePendingLoad();
 
       if (board.sampleCode && window.editorView) {
         window.editorView.dispatch({
@@ -148,13 +150,13 @@ export const BoardManager = (function () {
         FileManager.markClean();
       }
 
-      await this.updateReferencePanel(board);
       UIManager.updateSimulatorButton(board);
       const switchMsg =
         typeof I18n !== "undefined"
           ? I18n.t("message.boardSwitched", { boardName: board.displayName })
           : `Switched to board: ${board.displayName}`;
       UIManager.appendToConsole(switchMsg);
+      await this.updateReferencePanel(board);
 
       return true;
     },
@@ -167,7 +169,9 @@ export const BoardManager = (function () {
       const referenceContent = document.getElementById("reference-content");
       if (!referenceContent || !board) return;
 
+      const generation = ++referenceGeneration;
       const localizedReference = await fetchLocalizedReference(board.name);
+      if (generation !== referenceGeneration || board !== currentBoard) return;
 
       if (localizedReference) {
         referenceContent.innerHTML = this.parseMarkdown(localizedReference);

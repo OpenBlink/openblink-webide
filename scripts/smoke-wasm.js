@@ -33,9 +33,17 @@ async function main() {
     await listening;
     const locateFile = (file) => `http://127.0.0.1:${server.address().port}/${file}`;
     const compiler = await createMrbc({ locateFile });
-    const { success, bytecode } = compileSource(compiler, "puts 6 * 7\n");
+    const { success, bytecode } = compileSource(compiler, "answer = 6 * 7\nputs answer\n");
     assert.equal(success, true, "mrbc failed to compile the smoke program");
-    assert.equal(Buffer.from(bytecode.subarray(0, 4)).toString(), "RITE");
+    const rite = Buffer.from(bytecode);
+    assert.equal(rite.toString("ascii", 0, 8), "RITE0400");
+    for (let offset = 20; offset < rite.length;) {
+      const section = rite.toString("ascii", offset, offset + 4);
+      const size = rite.readUInt32BE(offset + 4);
+      assert.notEqual(section, "LVAR", "--remove-lv did not strip local variable names");
+      assert.ok(size >= 8 && offset + size <= rite.length, "invalid RITE section size");
+      offset += size;
+    }
 
     let output = "";
     const vm = await createMrubyc({

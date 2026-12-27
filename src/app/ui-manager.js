@@ -29,6 +29,19 @@ export const UIManager = (function () {
   let simulatorLoading = false;
   let simulatorLoadPromise = null;
   let eventBus = null;
+  let bluetoothAvailable = false;
+  let connectionStatus = "unavailable";
+  let knownDevicesGeneration = 0;
+
+  const statusLabels = {
+    connected: "Connected",
+    disconnected: "Disconnected",
+    connecting: "Connecting...",
+    reconnecting: "Reconnecting...",
+    transferring: "Transferring...",
+    disconnecting: "Disconnecting...",
+    unavailable: "Bluetooth unavailable",
+  };
 
   const MAX_METRICS_HISTORY = 100;
 
@@ -87,57 +100,40 @@ export const UIManager = (function () {
       consoleOutput.scrollTop = consoleOutput.scrollHeight;
     },
 
-    updateConnectionStatus: function (status) {
+    renderConnectionStatus: function () {
       const statusElement = document.getElementById("connectionStatus");
-      if (!statusElement) return;
-
-      statusElement.className = "connection-status";
-
-      switch (status) {
-        case "connected":
-          statusElement.textContent = t("status.connected") || "Connected";
-          statusElement.classList.add("connected");
-          if (connectButton) connectButton.disabled = true;
-          if (disconnectButton) disconnectButton.disabled = false;
-          if (runMainButton) runMainButton.disabled = false;
-          if (softResetButton) softResetButton.disabled = false;
-          break;
-        case "disconnected":
-          statusElement.textContent =
-            t("status.disconnected") || "Disconnected";
-          statusElement.classList.add("disconnected");
-          if (connectButton) connectButton.disabled = false;
-          if (disconnectButton) disconnectButton.disabled = true;
-          if (runMainButton) runMainButton.disabled = true;
-          if (softResetButton) softResetButton.disabled = true;
-          break;
-        case "connecting":
-          statusElement.textContent = t("status.connecting") || "Connecting...";
-          statusElement.classList.add("connecting");
-          if (connectButton) connectButton.disabled = true;
-          if (disconnectButton) disconnectButton.disabled = true;
-          if (runMainButton) runMainButton.disabled = true;
-          if (softResetButton) softResetButton.disabled = true;
-          break;
-        case "reconnecting":
-          statusElement.textContent =
-            t("status.reconnecting") || "Reconnecting...";
-          statusElement.classList.add("connecting");
-          if (connectButton) connectButton.disabled = true;
-          if (disconnectButton) disconnectButton.disabled = false;
-          if (runMainButton) runMainButton.disabled = true;
-          if (softResetButton) softResetButton.disabled = true;
-          break;
-        case "unavailable":
-          statusElement.textContent =
-            t("status.unavailable") || "Bluetooth unavailable";
-          statusElement.classList.add("disconnected");
-          if (connectButton) connectButton.disabled = true;
-          if (disconnectButton) disconnectButton.disabled = true;
-          if (runMainButton) runMainButton.disabled = true;
-          if (softResetButton) softResetButton.disabled = true;
-          break;
+      if (statusElement) {
+        statusElement.textContent =
+          t(`status.${connectionStatus}`) || statusLabels[connectionStatus];
       }
+    },
+
+    setBluetoothAvailable: function (available) {
+      bluetoothAvailable = available;
+      this.updateConnectionStatus(BLEStateMachine.getState().toLowerCase());
+    },
+
+    updateConnectionStatus: function (status) {
+      connectionStatus = bluetoothAvailable ? status : "unavailable";
+      this.renderConnectionStatus();
+      const statusElement = document.getElementById("connectionStatus");
+      const connected = connectionStatus === "connected";
+      const canConnect = connectionStatus === "disconnected";
+      if (statusElement) {
+        const style = connectionStatus === "unavailable" ? "disconnected"
+          : connected || canConnect ? connectionStatus : "connecting";
+        statusElement.className = `connection-status ${style}`;
+      }
+      if (connectButton) connectButton.disabled = !canConnect;
+      if (disconnectButton) {
+        disconnectButton.disabled = !connected &&
+          connectionStatus !== "reconnecting" && connectionStatus !== "transferring";
+      }
+      if (runMainButton) runMainButton.disabled = !connected;
+      if (softResetButton) softResetButton.disabled = !connected;
+      document.querySelectorAll(".known-device-connect").forEach((button) => {
+        button.disabled = !canConnect;
+      });
     },
 
     /**
@@ -149,25 +145,21 @@ export const UIManager = (function () {
       const panel = document.getElementById("known-devices-list");
       if (!panel) return;
 
-      if (!BLEKnownDevices.isSupported()) {
-        panel.style.display = "none";
-        return;
-      }
-
+      const generation = ++knownDevicesGeneration;
       try {
         panel.style.display = "";
-        const devices = await BLEKnownDevices.list();
+        const devices = BLEKnownDevices.isSupported() ? await BLEKnownDevices.list() : [];
+        if (generation !== knownDevicesGeneration) return;
 
         if (devices.length === 0) {
-          panel.innerHTML =
-            "<span class='known-devices-empty'>" +
-            (t("device.noKnownDevices") || "No known devices") +
-            "</span>";
+          const empty = document.createElement("span");
+          empty.className = "known-devices-empty";
+          empty.textContent = t("device.noKnownDevices") || "No known devices";
+          panel.replaceChildren(empty);
           return;
         }
 
-        const isConnected = BLEStateMachine.getState() !== "DISCONNECTED";
-        panel.innerHTML = "";
+        panel.replaceChildren();
 
         devices.forEach((device) => {
           const row = document.createElement("div");
@@ -181,12 +173,12 @@ export const UIManager = (function () {
           const connectBtn = document.createElement("button");
           connectBtn.className = "secondary known-device-connect";
           connectBtn.textContent = t("device.connectKnown") || "Connect";
-          connectBtn.disabled = isConnected;
+          connectBtn.disabled = connectionStatus !== "disconnected";
           connectBtn.addEventListener("click", () => {
             connectBtn.disabled = true;
             BLEKnownDevices.connectKnown(device).catch((err) => {
               UIManager.appendToConsole("Error: " + err.message);
-              connectBtn.disabled = false;
+              connectBtn.disabled = connectionStatus !== "disconnected";
             });
           });
           row.appendChild(connectBtn);
@@ -221,6 +213,7 @@ export const UIManager = (function () {
           panel.appendChild(row);
         });
       } catch (error) {
+        if (generation !== knownDevicesGeneration) return;
         // Handle errors silently (known devices list is not a critical feature)
         Logger.scope("UIManager").warn(
           "refreshKnownDevices failed:",
@@ -398,8 +391,9 @@ export const UIManager = (function () {
       }
 
       if (boardSelector) {
-        boardSelector.addEventListener("change", (e) => {
-          BoardManager.switchBoard(e.target.value);
+        boardSelector.addEventListener("change", async () => {
+          await BoardManager.switchBoard(boardSelector.value);
+          boardSelector.value = BoardManager.getCurrentBoard()?.name || "";
         });
       }
 
@@ -424,7 +418,7 @@ export const UIManager = (function () {
 
           try {
             await this.loadSimulatorResources();
-            const success = await Simulator.show(currentBoard.name);
+            const success = await Simulator.show(currentBoard.name, runSimulatorButton);
             if (success) {
               await Simulator.runFromEditor();
             }
@@ -454,7 +448,7 @@ export const UIManager = (function () {
 
     setRunButtonEnabled: function (enabled) {
       if (runMainButton) {
-        runMainButton.disabled = !enabled || !BLEStateMachine.isConnected();
+        runMainButton.disabled = !enabled || connectionStatus !== "connected";
       }
     },
 
@@ -537,49 +531,8 @@ export const UIManager = (function () {
         throw lastError;
       };
 
-      const loadMrubycModuleFactoryWithRetry = async () => {
-        const src = "mrubyc/mrubyc.js";
-        let lastError = null;
-
-        for (
-          let attempt = 0;
-          attempt < Config.retries.scriptLoadMaxAttempts;
-          attempt++
-        ) {
-          try {
-            const moduleNamespace = await import(
-              new URL(src, window.location.href).href
-            );
-            const moduleFactory =
-              moduleNamespace.default || moduleNamespace.createMrubycModule;
-
-            if (typeof moduleFactory !== "function") {
-              throw new Error("module factory was not found: " + src);
-            }
-
-            window.createMrubycModule = moduleFactory;
-            return;
-          } catch (error) {
-            lastError = error;
-            log.warn(
-              `Script load attempt ${attempt + 1}/${Config.retries.scriptLoadMaxAttempts} failed for ${src}:`,
-              error.message,
-            );
-
-            if (attempt < Config.retries.scriptLoadMaxAttempts - 1) {
-              const delay =
-                Config.timeouts.fetchRetryInitialDelay * Math.pow(2, attempt);
-              await new Promise((resolve) => setTimeout(resolve, delay));
-            }
-          }
-        }
-
-        throw lastError;
-      };
-
       simulatorLoadPromise = (async () => {
         try {
-          await loadMrubycModuleFactoryWithRetry();
           await loadScriptWithRetry("lib/board-loader.js");
           await loadScriptWithRetry("js/simulator.js");
           simulatorLoaded = true;

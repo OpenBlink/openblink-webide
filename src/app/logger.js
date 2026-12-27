@@ -43,6 +43,12 @@ export const Logger = (function () {
     return n !== undefined ? n : 2;
   }
 
+  function _browserStorage() {
+    return typeof window !== "undefined" && typeof document !== "undefined"
+      ? window.localStorage
+      : undefined;
+  }
+
   function _readStoredLevel() {
     const defaultLevel =
       typeof Config !== "undefined" && Config.logging?.defaultLevel
@@ -53,7 +59,7 @@ export const Logger = (function () {
         ? Config.logging.storageKey
         : "openblink_log_level";
     try {
-      const stored = localStorage.getItem(storageKey);
+      const stored = _browserStorage()?.getItem(storageKey);
       if (stored && LEVELS[stored] !== undefined) {
         return LEVELS[stored];
       }
@@ -72,7 +78,7 @@ export const Logger = (function () {
     try {
       const name = Object.keys(LEVELS).find((k) => LEVELS[k] === currentLevel);
       if (name) {
-        localStorage.setItem(storageKey, name);
+        _browserStorage()?.setItem(storageKey, name);
       }
     } catch (_storageErr) {
       return;

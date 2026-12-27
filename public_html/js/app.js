@@ -63,11 +63,14 @@
       const n = LEVELS[String(level).toLowerCase()];
       return n !== void 0 ? n : 2;
     }
+    function _browserStorage() {
+      return typeof window !== "undefined" && typeof document !== "undefined" ? window.localStorage : void 0;
+    }
     function _readStoredLevel() {
       const defaultLevel = typeof Config !== "undefined" && Config.logging?.defaultLevel ? Config.logging.defaultLevel : "warn";
       const storageKey = typeof Config !== "undefined" && Config.logging?.storageKey ? Config.logging.storageKey : "openblink_log_level";
       try {
-        const stored = localStorage.getItem(storageKey);
+        const stored = _browserStorage()?.getItem(storageKey);
         if (stored && LEVELS[stored] !== void 0) {
           return LEVELS[stored];
         }
@@ -82,7 +85,7 @@
       try {
         const name = Object.keys(LEVELS).find((k) => LEVELS[k] === currentLevel);
         if (name) {
-          localStorage.setItem(storageKey, name);
+          _browserStorage()?.setItem(storageKey, name);
         }
       } catch (_storageErr) {
         return;
@@ -192,7 +195,6 @@
         const timeoutId = setTimeout(() => controller.abort(), timeout);
         try {
           const response = await fetch(url, { signal: controller.signal });
-          clearTimeout(timeoutId);
           if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${url}`);
           }
@@ -212,16 +214,17 @@
           }
           return result;
         } catch (error) {
-          clearTimeout(timeoutId);
-          lastError = error.name === "AbortError" ? new Error(`Request timeout after ${timeout}ms: ${url}`) : error;
+          lastError = controller.signal.aborted ? new Error(`Request timeout after ${timeout}ms: ${url}`) : error;
           log.warn(
             `Fetch attempt ${attempt + 1}/${maxAttempts} failed for ${url}:`,
             lastError.message
           );
-          if (attempt < maxAttempts - 1) {
-            const delay = Config.timeouts.fetchRetryInitialDelay * Math.pow(2, attempt);
-            await new Promise((resolve) => setTimeout(resolve, delay));
-          }
+        } finally {
+          clearTimeout(timeoutId);
+        }
+        if (attempt < maxAttempts - 1) {
+          const delay = Config.timeouts.fetchRetryInitialDelay * Math.pow(2, attempt);
+          await new Promise((resolve) => setTimeout(resolve, delay));
         }
       }
       log.error(
@@ -321,7 +324,7 @@
           element.title = translation;
         }
       });
-      document.documentElement.lang = currentLanguage.split("-")[0];
+      document.documentElement.lang = currentLanguage === "ja-easy" ? "ja" : currentLanguage;
     }
     function getTranslation(key) {
       const langData = translations[currentLanguage];
@@ -437,7 +440,11 @@
   });
   var BLE_VALID_TRANSITIONS = Object.freeze({
     [BLEState.DISCONNECTED]: Object.freeze([BLEState.CONNECTING]),
-    [BLEState.CONNECTING]: Object.freeze([BLEState.CONNECTED, BLEState.DISCONNECTED]),
+    [BLEState.CONNECTING]: Object.freeze([
+      BLEState.CONNECTED,
+      BLEState.DISCONNECTING,
+      BLEState.DISCONNECTED
+    ]),
     [BLEState.CONNECTED]: Object.freeze([
       BLEState.TRANSFERRING,
       BLEState.DISCONNECTING,
@@ -446,10 +453,15 @@
     ]),
     [BLEState.TRANSFERRING]: Object.freeze([
       BLEState.CONNECTED,
+      BLEState.DISCONNECTING,
       BLEState.DISCONNECTED,
       BLEState.RECONNECTING
     ]),
-    [BLEState.RECONNECTING]: Object.freeze([BLEState.CONNECTED, BLEState.DISCONNECTED]),
+    [BLEState.RECONNECTING]: Object.freeze([
+      BLEState.CONNECTED,
+      BLEState.DISCONNECTING,
+      BLEState.DISCONNECTED
+    ]),
     [BLEState.DISCONNECTING]: Object.freeze([BLEState.DISCONNECTED])
   });
   function isBLETransitionValid(from, to) {
@@ -490,10 +502,31 @@
         filters: [
           { namePrefix: Config.ble.namePrefix },
           { services: [Config.ble.serviceUUID] }
-        ]
+        ],
+        optionalServices: [Config.ble.serviceUUID]
       });
     }
+    function validateLength(length) {
+      if (!Number.isInteger(length) || length < 1 || length > 65535) {
+        throw new RangeError("BLE bytecode must contain 1\u201365535 bytes");
+      }
+    }
+    function validateTransfer(length, slot) {
+      validateLength(length);
+      if (slot !== 1 && slot !== 2) {
+        throw new RangeError("BLE program slot must be 1 or 2");
+      }
+    }
+    function validateMTU(mtu) {
+      if (!Number.isInteger(mtu) || mtu < Config.ble.defaultMTU || mtu > 514) {
+        throw new RangeError("BLE payload MTU must be between 20 and 514 bytes");
+      }
+    }
     function buildDataChunk(offset, chunkSize, mrbContent) {
+      validateLength(mrbContent.length);
+      if (!Number.isInteger(offset) || offset < 0 || offset >= mrbContent.length || !Number.isInteger(chunkSize) || chunkSize < 1) {
+        throw new RangeError("Invalid BLE data chunk offset or size");
+      }
       const actualChunkSize = Math.min(chunkSize, mrbContent.length - offset);
       const buffer = new ArrayBuffer(Config.ble.dataHeaderSize + actualChunkSize);
       const view = new DataView(buffer);
@@ -510,6 +543,7 @@
       return buffer;
     }
     function buildProgramCommand(contentLength, crc16, slot) {
+      validateTransfer(contentLength, slot);
       const buffer = new ArrayBuffer(Config.ble.programHeaderSize);
       const view = new DataView(buffer);
       view.setUint8(0, 1);
@@ -541,6 +575,8 @@
       subscribeAvailability,
       // Device selection
       requestDevice,
+      validateMTU,
+      validateTransfer,
       // Buffer builders
       buildDataChunk,
       buildProgramCommand,
@@ -553,49 +589,36 @@
   var BLECommandQueue = (function() {
     const log = Logger.scope("BLECommandQueue");
     let tail = Promise.resolve();
-    let pendingCount = 0;
-    let generation = 0;
-    function _withTimeout(promise, timeoutMs, label) {
-      return new Promise((resolve, reject) => {
-        let timedOut = false;
-        const timer = setTimeout(() => {
-          timedOut = true;
-          log.warn(`Timeout after ${timeoutMs}ms: ${label}`);
-          reject(
-            new Error(`BLE operation timed out after ${timeoutMs}ms: ${label}`)
-          );
-        }, timeoutMs);
-        promise.then((v) => {
-          if (!timedOut) {
-            clearTimeout(timer);
-            resolve(v);
-          }
-        }).catch((err) => {
-          if (!timedOut) {
-            clearTimeout(timer);
-            reject(err);
+    const pending = /* @__PURE__ */ new Set();
+    function _enqueue(fn, timeoutMs, label) {
+      const previous = tail;
+      const promise = new Promise((resolve, reject) => {
+        let timer;
+        const finish = (settle, result) => {
+          if (!pending.delete(cancel)) return;
+          clearTimeout(timer);
+          settle(result);
+        };
+        const cancel = (error) => finish(reject, error);
+        pending.add(cancel);
+        void previous.then(async () => {
+          if (!pending.has(cancel)) return;
+          timer = setTimeout(() => {
+            const error = new Error(`BLE operation timed out after ${timeoutMs}ms: ${label}`);
+            error.name = "TimeoutError";
+            cancel(error);
+            clear({ reason: label, error });
+          }, timeoutMs);
+          try {
+            finish(resolve, await fn());
+          } catch (error) {
+            finish(reject, error);
           }
         });
       });
-    }
-    function _enqueue(fn, timeoutMs, label) {
-      pendingCount++;
-      const gen = generation;
-      let opPromise = null;
-      const p = tail.then(() => {
-        opPromise = Promise.resolve().then(fn);
-        return _withTimeout(opPromise, timeoutMs, label);
+      tail = promise.catch(() => {
       });
-      tail = p.catch((err) => {
-        log.debug(`Queue operation failed [${label}]:`, err.message);
-        return opPromise ? opPromise.catch(() => void 0) : void 0;
-      });
-      tail.finally(() => {
-        if (generation === gen) {
-          pendingCount = Math.max(0, pendingCount - 1);
-        }
-      });
-      return p;
+      return promise;
     }
     function _doWrite(char, buffer, mode) {
       if (mode === "response") {
@@ -616,13 +639,8 @@
       const {
         timeout = Config.timeouts.bleWrite,
         label = "write",
-        mode = "auto",
-        bypass = false
+        mode = "auto"
       } = opts || {};
-      if (bypass) {
-        log.debug(`Bypassing queue for ${label}`);
-        return _withTimeout(_doWrite(char, buffer, mode), timeout, label);
-      }
       return _enqueue(() => _doWrite(char, buffer, mode), timeout, label);
     }
     function enqueueRead(char, opts) {
@@ -642,14 +660,13 @@
       );
     }
     function clear(opts) {
-      const { reason = "clear" } = opts || {};
-      log.info(`Queue cleared: ${reason} (pending=${pendingCount})`);
+      const { reason = "clear", error = new DOMException(`BLE queue cleared: ${reason}`, "AbortError") } = opts || {};
+      log.info(`Queue cleared: ${reason} (pending=${pending.size})`);
+      for (const cancel of pending) cancel(error);
       tail = Promise.resolve();
-      pendingCount = 0;
-      generation++;
     }
     function size() {
-      return pendingCount;
+      return pending.size;
     }
     return Object.freeze({
       enqueueWrite,
@@ -665,6 +682,7 @@
     const log = Logger.scope("BLEConnection");
     const textDecoder = new TextDecoder();
     const consoleHandlers = /* @__PURE__ */ new WeakMap();
+    const establishments = /* @__PURE__ */ new WeakMap();
     function _validateProperties(char, name, expected) {
       for (const prop of expected) {
         if (!char.properties[prop]) {
@@ -680,14 +698,17 @@
         });
         const deviceMTU = dataView.getUint16(0, true);
         const effective = deviceMTU - 3;
+        BLEProtocol.validateMTU(effective);
         log.info(`Negotiated MTU: ${effective} (raw=${deviceMTU})`);
         return effective;
       } catch (err) {
+        if (err.name === "TimeoutError" || err.name === "AbortError") throw err;
         log.warn("MTU negotiation failed, using default:", err.message);
         return Config.ble.defaultMTU;
       }
     }
     async function _startNotifications(consoleChar, onMessage) {
+      _removeConsoleHandler(consoleChar);
       const handler = (event) => {
         const value = textDecoder.decode(event.target.value);
         if (onMessage) onMessage(value);
@@ -700,21 +721,12 @@
         timeout: Config.timeouts.bleNotificationStart
       });
     }
-    async function _stopNotifications(consoleChar) {
+    function _removeConsoleHandler(consoleChar) {
       if (!consoleChar) return;
       const handler = consoleHandlers.get(consoleChar);
       if (handler) {
         consoleChar.removeEventListener("characteristicvaluechanged", handler);
         consoleHandlers.delete(consoleChar);
-      }
-      try {
-        await BLECommandQueue.enqueueNotify(consoleChar, {
-          start: false,
-          label: "stopNotifications",
-          timeout: Config.timeouts.bleNotificationStart
-        });
-      } catch (err) {
-        log.warn("stopNotifications failed (ignored):", err.message);
       }
     }
     async function _dumpGATTStructure(server, signal) {
@@ -753,7 +765,38 @@
       }
     }
     async function establish(device, signal, onConsoleMessage) {
+      const previous = establishments.get(device);
+      const attempt = (async () => {
+        if (previous) await previous.catch(() => {
+        });
+        return _establish(device, signal, onConsoleMessage);
+      })();
+      establishments.set(device, attempt);
+      try {
+        return await attempt;
+      } finally {
+        if (establishments.get(device) === attempt) establishments.delete(device);
+      }
+    }
+    async function _establish(device, signal, onConsoleMessage) {
       _checkSignalAborted(signal);
+      let consoleChar;
+      const onAbort = () => tearDown(device, consoleChar);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        const result = await _discover(device, signal, onConsoleMessage, (characteristic) => {
+          consoleChar = characteristic;
+        });
+        _checkSignalAborted(signal);
+        return result;
+      } catch (error) {
+        tearDown(device, consoleChar);
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+    }
+    async function _discover(device, signal, onConsoleMessage, setConsoleChar) {
       log.info("Connecting to", device.name);
       const server = await device.gatt.connect();
       _checkSignalAborted(signal);
@@ -777,20 +820,22 @@
       _validateProperties(consoleChar, "consoleChar", ["notify"]);
       _validateProperties(mtuChar, "mtuChar", ["read"]);
       await _dumpGATTStructure(server, signal);
+      _checkSignalAborted(signal);
       const mtu = await _negotiateMTU(mtuChar);
       _checkSignalAborted(signal);
+      setConsoleChar(consoleChar);
       await _startNotifications(consoleChar, onConsoleMessage);
       _checkSignalAborted(signal);
+      if (!server.connected) throw new Error("GATT disconnected during setup");
       log.info(`Connected: ${device.name}, MTU=${mtu}`);
       return { device, programChar, mtuChar, consoleChar, mtu };
     }
-    async function tearDown(device, consoleChar) {
-      if (consoleChar) {
-        await _stopNotifications(consoleChar);
-      }
-      BLECommandQueue.clear({ reason: "tearDown" });
-      if (device && device.gatt && device.gatt.connected) {
-        device.gatt.disconnect();
+    function tearDown(device, consoleChar) {
+      _removeConsoleHandler(consoleChar);
+      try {
+        if (device?.gatt?.connected) device.gatt.disconnect();
+      } catch (error) {
+        log.warn("GATT disconnect failed:", error.message);
       }
     }
     function awaitDisconnect(device, timeoutMs) {
@@ -800,17 +845,14 @@
           resolve("timeout");
           return;
         }
-        const timer = setTimeout(() => {
-          log.warn(`awaitDisconnect: timeout after ${timeoutMs}ms`);
-          resolve("timeout");
-        }, timeoutMs);
-        const handler = () => {
+        const settle = (outcome) => {
           clearTimeout(timer);
-          resolve("event");
+          device.removeEventListener("gattserverdisconnected", handler);
+          resolve(outcome);
         };
-        device.addEventListener("gattserverdisconnected", handler, {
-          once: true
-        });
+        const handler = () => settle("event");
+        const timer = setTimeout(() => settle("timeout"), timeoutMs);
+        device.addEventListener("gattserverdisconnected", handler);
       });
     }
     function scheduleReconnect(device, attempt, signal, onConsoleMessage, onConnected, onFailed) {
@@ -824,8 +866,13 @@
         }
         try {
           const result = await establish(device, signal, onConsoleMessage);
+          if (signal?.aborted) {
+            tearDown(result.device, result.consoleChar);
+            return;
+          }
           onConnected(result);
         } catch (err) {
+          if (signal?.aborted) return;
           log.warn(`Reconnect attempt ${attempt} failed:`, err.message);
           onFailed(err);
         }
@@ -873,7 +920,9 @@
     }
     async function run(programChar, bytecode, slot, mtu, signal, onProgress) {
       const total = bytecode.length;
-      const payloadSize = mtu - Config.ble.dataHeaderSize;
+      BLEProtocol.validateTransfer(total, slot);
+      BLEProtocol.validateMTU(mtu);
+      const payloadSize = Math.min(mtu, 512) - Config.ble.dataHeaderSize;
       const crc16 = crc16_reflect(
         Config.ble.crcPoly,
         Config.ble.crcInit,
@@ -889,9 +938,9 @@
         await BLECommandQueue.enqueueWrite(programChar, buf, {
           label: `data@${offset}`,
           mode: "no-response",
-          timeout: Config.timeouts.bleWrite,
-          bypass: true
+          timeout: Config.timeouts.bleWrite
         });
+        _checkSignalAborted(signal);
         const sent = offset + chunkSize;
         if (onProgress) onProgress(sent, total);
       }
@@ -900,17 +949,16 @@
       await BLECommandQueue.enqueueWrite(programChar, programBuf, {
         label: "programCmd",
         mode: "no-response",
-        timeout: Config.timeouts.bleWrite,
-        bypass: true
+        timeout: Config.timeouts.bleWrite
       });
       _checkSignalAborted(signal);
       const reloadBuf = BLEProtocol.buildReloadCommand();
       await BLECommandQueue.enqueueWrite(programChar, reloadBuf, {
         label: "reloadCmd",
         mode: "no-response",
-        timeout: Config.timeouts.bleWrite,
-        bypass: true
+        timeout: Config.timeouts.bleWrite
       });
+      _checkSignalAborted(signal);
       log.info("Transfer complete");
     }
     return Object.freeze({ run });
@@ -923,18 +971,20 @@
     let previousState = null;
     let eventBus = null;
     let connectedDevice = null;
+    let reconnectingDeviceId = null;
     let programCharacteristic = null;
     let negotiatedMtuCharacteristic = null;
     let consoleCharacteristic = null;
     let negotiatedMTU = Config.ble.defaultMTU;
     let reconnectAttempts = 0;
     let reconnectHandle = null;
-    let userInitiatedDisconnect = false;
     let connectAbortController = null;
     let transferAbortController = null;
+    let connectionGeneration = 0;
+    let transferGeneration = 0;
     let heartbeatTimer = null;
+    let heartbeatInFlight = false;
     let pollTimer = null;
-    let cleanedUp = false;
     function _emit(event, payload) {
       if (eventBus) eventBus.emit(event, payload);
     }
@@ -950,14 +1000,17 @@
       _emit("BLE:STATE_CHANGED", { from: previousState, to: newState, payload });
     }
     async function sendHeartbeat() {
-      if (!negotiatedMtuCharacteristic || state !== BLEState.CONNECTED) return;
+      if (heartbeatInFlight || !negotiatedMtuCharacteristic || state !== BLEState.CONNECTED) return;
+      const generation = connectionGeneration;
+      heartbeatInFlight = true;
       try {
         await BLECommandQueue.enqueueRead(negotiatedMtuCharacteristic, {
           label: "heartbeat",
           timeout: Config.timeouts.bleRead
         });
       } catch (err) {
-        if (err.message.includes("disconnected") || err.message.includes("GATT Server is disconnected") || err.name === "NotSupportedError" || err.name === "NetworkError") {
+        if (generation !== connectionGeneration) return;
+        if (err.name === "TimeoutError" || err.message.includes("disconnected") || err.message.includes("GATT Server is disconnected") || err.name === "NotSupportedError" || err.name === "NetworkError") {
           log.warn(
             "Heartbeat detected GATT error, triggering disconnect handler:",
             err.message
@@ -968,6 +1021,8 @@
         } else {
           log.warn("Heartbeat failed:", err.message);
         }
+      } finally {
+        if (generation === connectionGeneration) heartbeatInFlight = false;
       }
     }
     function startHeartbeat() {
@@ -1000,12 +1055,13 @@
         pollTimer = null;
       }
     }
-    function cleanupResources() {
-      if (cleanedUp) return;
-      cleanedUp = true;
+    function cleanupResources(reason) {
+      connectionGeneration++;
+      transferGeneration++;
       stopHeartbeat();
       stopPoller();
-      BLECommandQueue.clear({ reason: "cleanup" });
+      heartbeatInFlight = false;
+      BLECommandQueue.clear({ reason });
       if (reconnectHandle) {
         reconnectHandle.cancel();
         reconnectHandle = null;
@@ -1024,42 +1080,43 @@
         transferAbortController.abort();
         transferAbortController = null;
       }
-      userInitiatedDisconnect = false;
       reconnectAttempts = 0;
       connectedDevice = null;
+      reconnectingDeviceId = null;
       programCharacteristic = null;
       negotiatedMtuCharacteristic = null;
       consoleCharacteristic = null;
       negotiatedMTU = Config.ble.defaultMTU;
     }
-    function _resetCleanupGuard() {
-      cleanedUp = false;
-    }
     function handleDisconnect(event) {
       const device = event.target;
-      if (userInitiatedDisconnect) {
-        cleanupResources();
-        transition(BLEState.DISCONNECTED, { reason: "user" });
-        _emit("BLE:DISCONNECTED", { reason: "user" });
-        return;
-      }
+      if (device !== connectedDevice || state !== BLEState.CONNECTED && state !== BLEState.TRANSFERRING) return;
+      const consoleChar = consoleCharacteristic;
+      cleanupResources("connection lost");
+      BLEConnection.tearDown(device, consoleChar);
+      reconnectingDeviceId = device.id;
+      connectAbortController = new AbortController();
       _tryReconnect(device, "max_reconnects");
     }
     function _tryReconnect(device, failReason) {
+      const generation = connectionGeneration;
       if (reconnectAttempts < Config.retries.bleReconnectMaxAttempts) {
         reconnectAttempts++;
         transition(BLEState.RECONNECTING, {
           attempt: reconnectAttempts,
           maxAttempts: Config.retries.bleReconnectMaxAttempts
         });
+        if (generation !== connectionGeneration) return;
         _emit("BLE:RECONNECTING", {
           attempt: reconnectAttempts,
           maxAttempts: Config.retries.bleReconnectMaxAttempts,
           delay: Config.timeouts.bleReconnectInitialDelay * Math.pow(2, reconnectAttempts - 1)
         });
-        _scheduleReconnect(device, reconnectAttempts);
+        if (generation === connectionGeneration) {
+          _scheduleReconnect(device, reconnectAttempts);
+        }
       } else {
-        cleanupResources();
+        cleanupResources(failReason);
         transition(BLEState.DISCONNECTED, { reason: failReason });
         _emit("BLE:DISCONNECTED", { reason: failReason });
         _emit("BLE:RECONNECT_FAILED", {
@@ -1072,6 +1129,7 @@
     }
     function _applyConnectionResult(result) {
       connectedDevice = result.device;
+      reconnectingDeviceId = null;
       programCharacteristic = result.programChar;
       negotiatedMtuCharacteristic = result.mtuChar;
       consoleCharacteristic = result.consoleChar;
@@ -1085,27 +1143,34 @@
       startHeartbeat();
       startPoller();
       reconnectAttempts = 0;
-      _resetCleanupGuard();
+      const generation = connectionGeneration;
       transition(BLEState.CONNECTED, { deviceName });
-      _emit("BLE:CONNECTED", { deviceName });
+      if (generation === connectionGeneration) _emit("BLE:CONNECTED", { deviceName });
     }
     function _scheduleReconnect(device, attempt) {
       if (reconnectHandle) {
         reconnectHandle.cancel();
         reconnectHandle = null;
       }
-      const signal = connectAbortController ? connectAbortController.signal : void 0;
+      const generation = connectionGeneration;
+      const signal = connectAbortController.signal;
       reconnectHandle = BLEConnection.scheduleReconnect(
         device,
         attempt,
         signal,
         _onConsoleMessage,
         (result) => {
+          if (generation !== connectionGeneration || state !== BLEState.RECONNECTING) {
+            BLEConnection.tearDown(result.device, result.consoleChar);
+            return;
+          }
           reconnectHandle = null;
+          connectAbortController = null;
           _applyConnectionResult(result);
           _afterConnected(device.name);
         },
         (_err) => {
+          if (generation !== connectionGeneration) return;
           reconnectHandle = null;
           _tryReconnect(device, "reconnect_failed");
         }
@@ -1140,12 +1205,12 @@
         return negotiatedMTU;
       },
       /**
-       * Return the id of the currently-connected BluetoothDevice, or null.
+       * Return the id of the connected or reconnecting BluetoothDevice, or null.
        * Used by BLEKnownDevices.forget() to detect if the device to forget is active.
        * @returns {string|null}
        */
       getConnectedDeviceId() {
-        return connectedDevice ? connectedDevice.id : null;
+        return connectedDevice?.id ?? reconnectingDeviceId;
       },
       /**
        * Connect to a BLE device.
@@ -1155,30 +1220,28 @@
        */
       async connect(opts) {
         if (state !== BLEState.DISCONNECTED) return;
-        transition(BLEState.CONNECTING);
-        userInitiatedDisconnect = false;
-        reconnectAttempts = 0;
-        _resetCleanupGuard();
+        const generation = ++connectionGeneration;
         connectAbortController = new AbortController();
         const signal = connectAbortController.signal;
-        let device = null;
+        transition(BLEState.CONNECTING);
         try {
-          device = opts && opts.device ? opts.device : await BLEProtocol.requestDevice();
+          signal.throwIfAborted();
+          const device = opts && opts.device ? opts.device : await BLEProtocol.requestDevice();
           const result = await BLEConnection.establish(
             device,
             signal,
             _onConsoleMessage
           );
+          if (generation !== connectionGeneration) {
+            BLEConnection.tearDown(result.device, result.consoleChar);
+            return;
+          }
           connectAbortController = null;
           _applyConnectionResult(result);
           _afterConnected(device.name);
         } catch (error) {
-          connectAbortController = null;
-          if (device?.gatt?.connected) {
-            await BLEConnection.tearDown(device).catch(() => {
-            });
-          }
-          cleanupResources();
+          if (generation !== connectionGeneration) return;
+          cleanupResources("connect failed");
           transition(BLEState.DISCONNECTED, { error });
           _emit("BLE:CONNECT_FAILED", { error });
         }
@@ -1190,31 +1253,17 @@
       async disconnect() {
         if (state === BLEState.DISCONNECTED || state === BLEState.DISCONNECTING)
           return;
-        userInitiatedDisconnect = true;
-        reconnectAttempts = Config.retries.bleReconnectMaxAttempts;
-        if (connectAbortController) {
-          connectAbortController.abort();
-          connectAbortController = null;
+        const device = connectedDevice;
+        const consoleChar = consoleCharacteristic;
+        const disconnected = device?.gatt?.connected ? BLEConnection.awaitDisconnect(device, Config.timeouts.bleDisconnect) : null;
+        cleanupResources("user disconnect");
+        const generation = connectionGeneration;
+        transition(BLEState.DISCONNECTING);
+        BLEConnection.tearDown(device, consoleChar);
+        if (disconnected && await disconnected === "timeout") {
+          log.warn("GATT disconnect event not received within timeout");
         }
-        if (transferAbortController) {
-          transferAbortController.abort();
-          transferAbortController = null;
-        }
-        if (connectedDevice && connectedDevice.gatt && connectedDevice.gatt.connected) {
-          transition(BLEState.DISCONNECTING);
-          await BLEConnection.tearDown(connectedDevice, consoleCharacteristic);
-          const outcome = await BLEConnection.awaitDisconnect(
-            connectedDevice,
-            Config.timeouts.bleDisconnect
-          );
-          if (outcome === "timeout") {
-            log.warn(
-              "disconnect: event not received within timeout, forcing cleanup"
-            );
-          }
-        }
-        if (state !== BLEState.DISCONNECTED) {
-          cleanupResources();
+        if (generation === connectionGeneration) {
           transition(BLEState.DISCONNECTED, { reason: "user" });
           _emit("BLE:DISCONNECTED", { reason: "user" });
         }
@@ -1227,13 +1276,16 @@
           throw new Error("Not connected");
         }
         const buffer = BLEProtocol.buildResetCommand();
+        const generation = connectionGeneration;
         try {
           await BLECommandQueue.enqueueWrite(programCharacteristic, buffer, {
             label: "resetCmd",
             mode: "response"
           });
-          _emit("BLE:RESET_SENT", {});
+          if (generation === connectionGeneration) _emit("BLE:RESET_SENT", {});
         } catch (error) {
+          if (generation !== connectionGeneration) return;
+          if (error.name === "TimeoutError") handleDisconnect({ target: connectedDevice });
           _emit("BLE:RESET_FAILED", { error });
           log.warn("Reset command failed:", error.message);
         }
@@ -1246,13 +1298,16 @@
           throw new Error("Not connected");
         }
         const buffer = BLEProtocol.buildReloadCommand();
+        const generation = connectionGeneration;
         try {
           await BLECommandQueue.enqueueWrite(programCharacteristic, buffer, {
             label: "reloadCmd",
             mode: "response"
           });
-          _emit("BLE:RELOAD_SENT", {});
+          if (generation === connectionGeneration) _emit("BLE:RELOAD_SENT", {});
         } catch (error) {
+          if (generation !== connectionGeneration) return;
+          if (error.name === "TimeoutError") handleDisconnect({ target: connectedDevice });
           _emit("BLE:RELOAD_FAILED", { error });
           log.warn("Reload command failed:", error.message);
         }
@@ -1267,18 +1322,21 @@
         if (state !== BLEState.CONNECTED || !programCharacteristic) {
           throw new Error("Not connected");
         }
-        transition(BLEState.TRANSFERRING);
-        stopHeartbeat();
-        _emit("BLE:TRANSFER_STARTED", {});
+        const connection = connectionGeneration;
+        const transfer = ++transferGeneration;
         transferAbortController = new AbortController();
         const signal = transferAbortController.signal;
-        const progressProxy = onProgress ? (sent, total) => {
-          onProgress(sent, total);
-          _emit("BLE:TRANSFER_PROGRESS", { sent, total });
-        } : (sent, total) => {
-          _emit("BLE:TRANSFER_PROGRESS", { sent, total });
+        const isCurrent = () => connection === connectionGeneration && transfer === transferGeneration;
+        transition(BLEState.TRANSFERRING);
+        stopHeartbeat();
+        if (isCurrent()) _emit("BLE:TRANSFER_STARTED", {});
+        const progressProxy = (sent, total) => {
+          if (!isCurrent()) return;
+          onProgress?.(sent, total);
+          if (isCurrent()) _emit("BLE:TRANSFER_PROGRESS", { sent, total });
         };
         try {
+          signal.throwIfAborted();
           await BLETransfer.run(
             programCharacteristic,
             bytecode,
@@ -1287,20 +1345,24 @@
             signal,
             progressProxy
           );
+          signal.throwIfAborted();
+          if (!connectedDevice.gatt.connected) throw new Error("GATT disconnected during transfer");
           transition(BLEState.CONNECTED);
-          _emit("BLE:TRANSFER_COMPLETE", {});
+          if (isCurrent()) _emit("BLE:TRANSFER_COMPLETE", {});
         } catch (error) {
-          if (!connectedDevice || !connectedDevice.gatt || !connectedDevice.gatt.connected) {
-            transition(BLEState.DISCONNECTED, { reason: "transfer_error" });
-            _emit("BLE:DISCONNECTED", { reason: "transfer_error" });
+          if (!isCurrent()) throw error;
+          if (error.name === "TimeoutError" || !connectedDevice.gatt.connected) {
+            handleDisconnect({ target: connectedDevice });
           } else {
             transition(BLEState.CONNECTED);
           }
           _emit("BLE:TRANSFER_FAILED", { error });
           throw error;
         } finally {
-          transferAbortController = null;
-          if (state === BLEState.CONNECTED) startHeartbeat();
+          if (isCurrent()) {
+            transferAbortController = null;
+            if (state === BLEState.CONNECTED) startHeartbeat();
+          }
         }
       },
       /**
@@ -1327,7 +1389,10 @@
        * Full cleanup for page unload.
        */
       cleanup() {
-        cleanupResources();
+        const device = connectedDevice;
+        const consoleChar = consoleCharacteristic;
+        cleanupResources("cleanup");
+        BLEConnection.tearDown(device, consoleChar);
         if (state !== BLEState.DISCONNECTED) {
           transition(BLEState.DISCONNECTED, { reason: "cleanup" });
         }
@@ -1400,10 +1465,13 @@
     let editorView = null;
     let currentFile = null;
     let isDirty = false;
+    let loadGeneration = 0;
     function setupChangeTracking() {
       if (editorView) {
-        window.addEventListener("openblink:editor-doc-changed", () => {
+        window.addEventListener("openblink:editor-doc-changed", (event) => {
+          if (event.detail.view !== editorView) return;
           isDirty = true;
+          loadGeneration++;
         });
       }
     }
@@ -1425,18 +1493,20 @@
         if (!this.checkUnsavedChanges()) {
           return;
         }
+        const generation = ++loadGeneration;
         const input = document.createElement("input");
         input.type = "file";
         input.accept = ".rb";
         input.onchange = (e) => {
           const file = e.target.files[0];
-          if (!file) return;
+          if (!file || generation !== loadGeneration) return;
           if (!file.name.endsWith(".rb")) {
             UIManager.appendToConsole("Error: Please select a .rb file");
             return;
           }
           const reader = new FileReader();
           reader.onload = (event) => {
+            if (generation !== loadGeneration) return;
             const content = event.target.result;
             if (editorView) {
               editorView.dispatch({
@@ -1453,11 +1523,15 @@
             }
           };
           reader.onerror = () => {
+            if (generation !== loadGeneration) return;
             UIManager.appendToConsole("Error: Failed to read file");
           };
           reader.readAsText(file);
         };
         input.click();
+      },
+      invalidatePendingLoad: function() {
+        loadGeneration++;
       },
       saveFile: function() {
         if (!editorView) return;
@@ -1516,6 +1590,7 @@
     const log = Logger.scope("BoardManager");
     let boards = [];
     let currentBoard = null;
+    let referenceGeneration = 0;
     async function fetchJSON(url) {
       return NetUtils.fetchWithRetry(url, { parseAs: "json", useCache: true });
     }
@@ -1601,6 +1676,7 @@
           return false;
         }
         currentBoard = board;
+        FileManager.invalidatePendingLoad();
         if (board.sampleCode && window.editorView) {
           window.editorView.dispatch({
             changes: {
@@ -1611,10 +1687,10 @@
           });
           FileManager.markClean();
         }
-        await this.updateReferencePanel(board);
         UIManager.updateSimulatorButton(board);
         const switchMsg = typeof I18n !== "undefined" ? I18n.t("message.boardSwitched", { boardName: board.displayName }) : `Switched to board: ${board.displayName}`;
         UIManager.appendToConsole(switchMsg);
+        await this.updateReferencePanel(board);
         return true;
       },
       hasSimulatorSupport: function(board) {
@@ -1623,7 +1699,9 @@
       updateReferencePanel: async function(board) {
         const referenceContent = document.getElementById("reference-content");
         if (!referenceContent || !board) return;
+        const generation = ++referenceGeneration;
         const localizedReference = await fetchLocalizedReference(board.name);
+        if (generation !== referenceGeneration || board !== currentBoard) return;
         if (localizedReference) {
           referenceContent.innerHTML = this.parseMarkdown(localizedReference);
         } else if (board.reference) {
@@ -1730,6 +1808,18 @@
     let simulatorLoading = false;
     let simulatorLoadPromise = null;
     let eventBus = null;
+    let bluetoothAvailable = false;
+    let connectionStatus = "unavailable";
+    let knownDevicesGeneration = 0;
+    const statusLabels = {
+      connected: "Connected",
+      disconnected: "Disconnected",
+      connecting: "Connecting...",
+      reconnecting: "Reconnecting...",
+      transferring: "Transferring...",
+      disconnecting: "Disconnecting...",
+      unavailable: "Bluetooth unavailable"
+    };
     const MAX_METRICS_HISTORY = 100;
     let metricsHistory = {
       compile: [],
@@ -1777,52 +1867,35 @@
         }
         consoleOutput.scrollTop = consoleOutput.scrollHeight;
       },
-      updateConnectionStatus: function(status) {
+      renderConnectionStatus: function() {
         const statusElement = document.getElementById("connectionStatus");
-        if (!statusElement) return;
-        statusElement.className = "connection-status";
-        switch (status) {
-          case "connected":
-            statusElement.textContent = t("status.connected") || "Connected";
-            statusElement.classList.add("connected");
-            if (connectButton) connectButton.disabled = true;
-            if (disconnectButton) disconnectButton.disabled = false;
-            if (runMainButton) runMainButton.disabled = false;
-            if (softResetButton) softResetButton.disabled = false;
-            break;
-          case "disconnected":
-            statusElement.textContent = t("status.disconnected") || "Disconnected";
-            statusElement.classList.add("disconnected");
-            if (connectButton) connectButton.disabled = false;
-            if (disconnectButton) disconnectButton.disabled = true;
-            if (runMainButton) runMainButton.disabled = true;
-            if (softResetButton) softResetButton.disabled = true;
-            break;
-          case "connecting":
-            statusElement.textContent = t("status.connecting") || "Connecting...";
-            statusElement.classList.add("connecting");
-            if (connectButton) connectButton.disabled = true;
-            if (disconnectButton) disconnectButton.disabled = true;
-            if (runMainButton) runMainButton.disabled = true;
-            if (softResetButton) softResetButton.disabled = true;
-            break;
-          case "reconnecting":
-            statusElement.textContent = t("status.reconnecting") || "Reconnecting...";
-            statusElement.classList.add("connecting");
-            if (connectButton) connectButton.disabled = true;
-            if (disconnectButton) disconnectButton.disabled = false;
-            if (runMainButton) runMainButton.disabled = true;
-            if (softResetButton) softResetButton.disabled = true;
-            break;
-          case "unavailable":
-            statusElement.textContent = t("status.unavailable") || "Bluetooth unavailable";
-            statusElement.classList.add("disconnected");
-            if (connectButton) connectButton.disabled = true;
-            if (disconnectButton) disconnectButton.disabled = true;
-            if (runMainButton) runMainButton.disabled = true;
-            if (softResetButton) softResetButton.disabled = true;
-            break;
+        if (statusElement) {
+          statusElement.textContent = t(`status.${connectionStatus}`) || statusLabels[connectionStatus];
         }
+      },
+      setBluetoothAvailable: function(available) {
+        bluetoothAvailable = available;
+        this.updateConnectionStatus(BLEStateMachine.getState().toLowerCase());
+      },
+      updateConnectionStatus: function(status) {
+        connectionStatus = bluetoothAvailable ? status : "unavailable";
+        this.renderConnectionStatus();
+        const statusElement = document.getElementById("connectionStatus");
+        const connected = connectionStatus === "connected";
+        const canConnect = connectionStatus === "disconnected";
+        if (statusElement) {
+          const style = connectionStatus === "unavailable" ? "disconnected" : connected || canConnect ? connectionStatus : "connecting";
+          statusElement.className = `connection-status ${style}`;
+        }
+        if (connectButton) connectButton.disabled = !canConnect;
+        if (disconnectButton) {
+          disconnectButton.disabled = !connected && connectionStatus !== "reconnecting" && connectionStatus !== "transferring";
+        }
+        if (runMainButton) runMainButton.disabled = !connected;
+        if (softResetButton) softResetButton.disabled = !connected;
+        document.querySelectorAll(".known-device-connect").forEach((button) => {
+          button.disabled = !canConnect;
+        });
       },
       /**
        * Phase 3C/3D: Refresh the Known Devices list panel.
@@ -1832,19 +1905,19 @@
       refreshKnownDevices: async function() {
         const panel = document.getElementById("known-devices-list");
         if (!panel) return;
-        if (!BLEKnownDevices.isSupported()) {
-          panel.style.display = "none";
-          return;
-        }
+        const generation = ++knownDevicesGeneration;
         try {
           panel.style.display = "";
-          const devices = await BLEKnownDevices.list();
+          const devices = BLEKnownDevices.isSupported() ? await BLEKnownDevices.list() : [];
+          if (generation !== knownDevicesGeneration) return;
           if (devices.length === 0) {
-            panel.innerHTML = "<span class='known-devices-empty'>" + (t("device.noKnownDevices") || "No known devices") + "</span>";
+            const empty = document.createElement("span");
+            empty.className = "known-devices-empty";
+            empty.textContent = t("device.noKnownDevices") || "No known devices";
+            panel.replaceChildren(empty);
             return;
           }
-          const isConnected = BLEStateMachine.getState() !== "DISCONNECTED";
-          panel.innerHTML = "";
+          panel.replaceChildren();
           devices.forEach((device) => {
             const row = document.createElement("div");
             row.className = "known-device-row";
@@ -1855,12 +1928,12 @@
             const connectBtn = document.createElement("button");
             connectBtn.className = "secondary known-device-connect";
             connectBtn.textContent = t("device.connectKnown") || "Connect";
-            connectBtn.disabled = isConnected;
+            connectBtn.disabled = connectionStatus !== "disconnected";
             connectBtn.addEventListener("click", () => {
               connectBtn.disabled = true;
               BLEKnownDevices.connectKnown(device).catch((err) => {
                 UIManager.appendToConsole("Error: " + err.message);
-                connectBtn.disabled = false;
+                connectBtn.disabled = connectionStatus !== "disconnected";
               });
             });
             row.appendChild(connectBtn);
@@ -1891,6 +1964,7 @@
             panel.appendChild(row);
           });
         } catch (error) {
+          if (generation !== knownDevicesGeneration) return;
           Logger.scope("UIManager").warn(
             "refreshKnownDevices failed:",
             error.message
@@ -2031,8 +2105,9 @@
           });
         }
         if (boardSelector) {
-          boardSelector.addEventListener("change", (e) => {
-            BoardManager.switchBoard(e.target.value);
+          boardSelector.addEventListener("change", async () => {
+            await BoardManager.switchBoard(boardSelector.value);
+            boardSelector.value = BoardManager.getCurrentBoard()?.name || "";
           });
         }
         if (runSimulatorButton) {
@@ -2048,7 +2123,7 @@
             this.appendToConsole(loadingMsg);
             try {
               await this.loadSimulatorResources();
-              const success = await Simulator.show(currentBoard.name);
+              const success = await Simulator.show(currentBoard.name, runSimulatorButton);
               if (success) {
                 await Simulator.runFromEditor();
               }
@@ -2073,7 +2148,7 @@
       },
       setRunButtonEnabled: function(enabled) {
         if (runMainButton) {
-          runMainButton.disabled = !enabled || !BLEStateMachine.isConnected();
+          runMainButton.disabled = !enabled || connectionStatus !== "connected";
         }
       },
       updateSimulatorButton: function(board) {
@@ -2132,35 +2207,8 @@
           }
           throw lastError;
         };
-        const loadMrubycModuleFactoryWithRetry = async () => {
-          const src = "mrubyc/mrubyc.js";
-          let lastError = null;
-          for (let attempt = 0; attempt < Config.retries.scriptLoadMaxAttempts; attempt++) {
-            try {
-              const moduleNamespace = await import(new URL(src, window.location.href).href);
-              const moduleFactory = moduleNamespace.default || moduleNamespace.createMrubycModule;
-              if (typeof moduleFactory !== "function") {
-                throw new Error("module factory was not found: " + src);
-              }
-              window.createMrubycModule = moduleFactory;
-              return;
-            } catch (error) {
-              lastError = error;
-              log.warn(
-                `Script load attempt ${attempt + 1}/${Config.retries.scriptLoadMaxAttempts} failed for ${src}:`,
-                error.message
-              );
-              if (attempt < Config.retries.scriptLoadMaxAttempts - 1) {
-                const delay = Config.timeouts.fetchRetryInitialDelay * Math.pow(2, attempt);
-                await new Promise((resolve) => setTimeout(resolve, delay));
-              }
-            }
-          }
-          throw lastError;
-        };
         simulatorLoadPromise = (async () => {
           try {
-            await loadMrubycModuleFactoryWithRetry();
             await loadScriptWithRetry("lib/board-loader.js");
             await loadScriptWithRetry("js/simulator.js");
             simulatorLoaded = true;
@@ -2426,53 +2474,58 @@
         const stored = sessionStorage.getItem(STORAGE_KEY);
         if (!stored) return;
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          history = parsed.map((c) => ({
-            ...c,
-            code: Utils.unescapeHtml(c.code)
-          }));
-        } else if (parsed && parsed.version === STORAGE_VERSION && Array.isArray(parsed.items)) {
-          history = parsed.items;
-        } else {
-          history = [];
+        const legacy = Array.isArray(parsed);
+        const items = legacy ? parsed : parsed?.version === STORAGE_VERSION ? parsed.items : null;
+        const seen = /* @__PURE__ */ new Set();
+        history = [];
+        if (!Array.isArray(items)) return;
+        for (const item of items.slice(-MAX_CHECKPOINTS)) {
+          if (typeof item?.id !== "string" || !item.id || seen.has(item.id) || !Number.isFinite(item.timestamp) || !Number.isFinite(new Date(item.timestamp).getTime()) || typeof item.code !== "string" || item.metadata?.slot !== 1 && item.metadata?.slot !== 2) continue;
+          const code = legacy ? Utils.unescapeHtml(item.code) : item.code;
+          const snapshot = history.length === 0 && item.snapshot === true;
+          const diff = !snapshot && Array.isArray(item.diff) && item.diff.every(
+            (entry) => (entry?.type === "add" || entry?.type === "remove") && typeof entry.content === "string"
+          ) ? item.diff : computeDiff(history.at(-1)?.code || "", code);
+          seen.add(item.id);
+          history.push({
+            id: item.id,
+            timestamp: item.timestamp,
+            code,
+            diff,
+            snapshot,
+            metadata: { slot: item.metadata.slot }
+          });
         }
       } catch (e) {
         log.error("Failed to load history:", e);
         history = [];
       }
     }
-    function serializeHistory() {
-      return JSON.stringify({ version: STORAGE_VERSION, items: history });
-    }
     function saveHistory() {
-      try {
-        let serialized = serializeHistory();
-        while (history.length > 1 && serialized.length > 4 * 1024 * 1024) {
-          history.shift();
-          serialized = serializeHistory();
+      let start = 0;
+      for (; ; ) {
+        const items = history.slice(start);
+        if (items[0] && (start > 0 || items[0].snapshot)) {
+          items[0] = { ...items[0], snapshot: true, diff: void 0 };
         }
-        sessionStorage.setItem(STORAGE_KEY, serialized);
-      } catch (e) {
-        log.error("Failed to save history:", e);
-        if (e.name === "QuotaExceededError") {
-          for (let trim = 0; trim < MAX_CHECKPOINTS && history.length > 0; trim++) {
-            history.shift();
-            try {
-              sessionStorage.setItem(STORAGE_KEY, serializeHistory());
-              break;
-            } catch (retryError) {
-              if (retryError.name !== "QuotaExceededError") {
-                log.error("Failed to save history after trimming:", retryError);
-                break;
-              }
-            }
+        try {
+          sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, items }));
+          return true;
+        } catch (e) {
+          if (e.name === "QuotaExceededError" && items.length > 1) {
+            start++;
+            continue;
           }
+          log.error("Failed to save history:", e);
+          UIManager.appendToConsole(t("history.saveFailed"));
+          return false;
         }
       }
     }
     function formatTimestamp(timestamp) {
       const date = new Date(timestamp);
-      return date.toLocaleTimeString([], {
+      const language = I18n.getLanguage();
+      return date.toLocaleTimeString(language === "ja-easy" ? "ja" : language, {
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit"
@@ -2480,7 +2533,7 @@
     }
     function renderDiff(diff) {
       if (diff.length === 0) {
-        return '<div class="diff-empty">No changes</div>';
+        return `<div class="diff-empty">${Utils.escapeHtml(t("history.noChanges"))}</div>`;
       }
       let html = '<div class="diff-view">';
       const maxDiffLines = 6;
@@ -2495,7 +2548,7 @@
         }
       }
       if (diff.length > maxDiffLines) {
-        html += `<div class="diff-more">... and ${diff.length - maxDiffLines} more changes</div>`;
+        html += `<div class="diff-more">${Utils.escapeHtml(t("history.moreChanges", { count: diff.length - maxDiffLines }))}</div>`;
       }
       html += "</div>";
       return html;
@@ -2524,7 +2577,10 @@
       const barColor = storage.percentage > 80 ? "#e74c3c" : storage.percentage > 60 ? "#f39c12" : "#3498db";
       return `
       <div class="storage-bar-container">
-        <div class="storage-bar-label">Storage: ${formatBytes(storage.used)} / ${formatBytes(storage.total)}</div>
+        <div class="storage-bar-label">${Utils.escapeHtml(t("history.storage", {
+        used: formatBytes(storage.used),
+        total: formatBytes(storage.total)
+      }))}</div>
         <div class="storage-bar-track">
           <div class="storage-bar-fill" style="width: ${storage.percentage}%; background-color: ${barColor};"></div>
         </div>
@@ -2534,28 +2590,31 @@
     function renderHistory() {
       const panel = document.getElementById("history-panel");
       if (!panel) return;
+      panel.innerHTML = `<div class="history-header"><div class="history-title">${Utils.escapeHtml(t("history.title"))}</div>
+      ${renderStorageBar()}</div>`;
+      const list = document.createElement("div");
+      panel.appendChild(list);
       if (history.length === 0) {
-        panel.innerHTML = '<div class="history-header"><div class="history-title">Build History</div>' + renderStorageBar() + '</div><div class="history-empty">No build history yet</div>';
+        list.className = "history-empty";
+        list.textContent = t("history.empty");
         return;
       }
-      let html = '<div class="history-header"><div class="history-title">Build History</div>' + renderStorageBar() + '</div><div class="history-list">';
-      for (let i = history.length - 1; i >= 0; i--) {
-        const checkpoint = history[i];
-        const escapedId = checkpoint.id.replace(/[&<>"']/g, "");
-        const diff = checkpoint.diff || [];
-        html += `
-        <div class="history-item" data-id="${escapedId}">
-          <div class="history-item-header">
-            <span class="history-time">${formatTimestamp(checkpoint.timestamp)}</span>
-            <span class="history-slot">Slot ${checkpoint.metadata.slot}</span>
-          </div>
-          ${renderDiff(diff)}
-          <button class="history-restore-btn" data-checkpoint-id="${escapedId}">Restore</button>
-        </div>
-      `;
+      list.className = "history-list";
+      for (const checkpoint of history.slice().reverse()) {
+        const item = document.createElement("div");
+        item.className = "history-item";
+        item.dataset.id = checkpoint.id;
+        item.innerHTML = `<div class="history-item-header">
+        <span class="history-time"></span><span class="history-slot"></span>
+      </div>${renderDiff(checkpoint.diff)}
+      <button type="button" class="history-restore-btn"></button>`;
+        item.querySelector(".history-time").textContent = formatTimestamp(checkpoint.timestamp);
+        item.querySelector(".history-slot").textContent = t("history.slot", { slot: checkpoint.metadata.slot });
+        const button = item.querySelector(".history-restore-btn");
+        button.dataset.checkpointId = checkpoint.id;
+        button.textContent = t("history.restore");
+        list.appendChild(item);
       }
-      html += "</div>";
-      panel.innerHTML = html;
       if (!panel.dataset.restoreDelegationBound) {
         panel.addEventListener("click", function(event) {
           const btn = event.target.closest(".history-restore-btn");
@@ -2569,6 +2628,7 @@
       }
     }
     return {
+      render: renderHistory,
       initialize: function() {
         loadHistory();
         renderHistory();
@@ -2586,7 +2646,7 @@
           code,
           diff,
           metadata: {
-            slot: metadata.slot || 2
+            slot: metadata?.slot === 1 ? 1 : 2
           }
         };
         history.push(checkpoint);
@@ -2600,32 +2660,16 @@
       restoreCheckpoint: function(checkpointId) {
         const checkpointIndex = history.findIndex((c) => c.id === checkpointId);
         if (checkpointIndex === -1) {
-          UIManager.appendToConsole("Error: Checkpoint not found");
+          UIManager.appendToConsole(t("history.notFound"));
           return null;
         }
-        let code;
-        if (checkpointIndex === 0) {
-          code = "";
-          UIManager.appendToConsole("Restored to initial empty state");
-        } else {
-          const previousCheckpoint = history[checkpointIndex - 1];
-          code = previousCheckpoint.code;
-          UIManager.appendToConsole(
-            `Restored to state before ${formatTimestamp(history[checkpointIndex].timestamp)}`
-          );
-        }
-        if (window.editorView) {
-          if (!FileManager.checkUnsavedChanges()) {
-            return null;
-          }
-          window.editorView.dispatch({
-            changes: {
-              from: 0,
-              to: window.editorView.state.doc.length,
-              insert: code
-            }
-          });
-        }
+        const editor = window.editorView;
+        if (!editor || !FileManager.checkUnsavedChanges()) return null;
+        const checkpoint = history[checkpointIndex];
+        const code = checkpoint.snapshot ? checkpoint.code : history[checkpointIndex - 1]?.code ?? "";
+        editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: code } });
+        const message = checkpoint.snapshot ? "history.restoredSnapshot" : checkpointIndex === 0 ? "history.restoredEmpty" : "history.restoredBefore";
+        UIManager.appendToConsole(t(message, { time: formatTimestamp(checkpoint.timestamp) }));
         return code;
       },
       getHistory: function() {
@@ -2639,7 +2683,7 @@
         history = [];
         saveHistory();
         renderHistory();
-        UIManager.appendToConsole("Build history cleared");
+        UIManager.appendToConsole(t("history.cleared"));
       }
     };
   })();
@@ -2669,13 +2713,12 @@
   function compileSource(mrbcModule, rubyCode) {
     const sourceFileName = "temp.rb";
     const outputFileName = "temp.mrb";
-    tryUnlink(mrbcModule.FS, outputFileName);
-    mrbcModule.FS.writeFile(sourceFileName, rubyCode);
     const args = ["mrbc", "--remove-lv", "-o", outputFileName, sourceFileName];
     const argc = args.length;
     let argv = null;
     let argPointers = [];
     try {
+      mrbcModule.FS.writeFile(sourceFileName, rubyCode);
       argv = mrbcModule._malloc(args.length * 4);
       if (!argv) {
         throw new Error("Failed to allocate compiler argv.");
@@ -2685,8 +2728,8 @@
         if (!ptr) {
           throw new Error("Failed to allocate compiler argument.");
         }
-        mrbcModule.stringToUTF8(arg, ptr, arg.length + 1);
         argPointers.push(ptr);
+        mrbcModule.stringToUTF8(arg, ptr, arg.length + 1);
       }
       for (let i = 0; i < argPointers.length; i++) {
         mrbcModule.setValue(argv + i * 4, argPointers[i], "i32");
@@ -2710,6 +2753,8 @@
         size: mrbContent.length
       };
     } finally {
+      tryUnlink(mrbcModule.FS, sourceFileName);
+      tryUnlink(mrbcModule.FS, outputFileName);
       if (argPointers.length > 0) {
         argPointers.forEach((ptr) => mrbcModule._free(ptr));
       }
@@ -2723,12 +2768,15 @@
   var Compiler = /* @__PURE__ */ (function() {
     const WORKER_SRC = "js/compiler-worker.js";
     const MRBC_MODULE_SRC = "mrbc/mrbc.js";
+    const STARTUP_TIMEOUT = 3e4;
+    const COMPILE_TIMEOUT = 15e3;
     let worker = null;
     let workerReady = false;
     let nextRequestId = 1;
     const pendingRequests = /* @__PURE__ */ new Map();
     let mrbcModule = null;
     let initializationPromise = null;
+    let inPageDiagnostics = null;
     function appendCompilerOutput(text) {
       if (text && text.trim() !== "") {
         EventBus.emit("COMPILER:OUTPUT", { message: text });
@@ -2743,117 +2791,127 @@
       }
       EventBus.emit("COMPILER:OUTPUT", { message: errorText });
     }
-    function notReadyResult() {
+    function notReadyResult(error) {
       return {
         success: false,
-        error: "mrbc runtime is not ready. Please reload the page and try again.",
+        error: error?.message || "mrbc runtime is not ready. Please reload the page and try again.",
         compileTime: 0
       };
     }
-    function finalizeResult(result) {
+    function finalizeResult(result, diagnostics) {
       if (result.success) {
         return result;
       }
-      if (typeof result.exitCode === "number") {
-        const errorMsg = typeof t === "function" && t("compiler.failed", { code: result.exitCode }) || "mrbc failed with exit code: " + result.exitCode;
-        return {
-          success: false,
-          error: errorMsg,
-          compileTime: result.compileTime
-        };
-      }
+      const message = typeof result.exitCode === "number" ? t("compiler.failed", { code: result.exitCode }) || "mrbc failed with exit code: " + result.exitCode : result.errorMessage || result.error || "Compilation failed.";
       return {
         success: false,
-        error: result.errorMessage || result.error || "Compilation failed.",
+        error: [message, ...diagnostics].join("\n"),
         compileTime: result.compileTime || 0
       };
     }
     function failPendingRequests(message) {
       for (const [, pending] of pendingRequests) {
-        pending.resolve({ success: false, error: message, compileTime: 0 });
+        clearTimeout(pending.timer);
+        pending.resolve(finalizeResult({ error: message }, pending.diagnostics));
       }
       pendingRequests.clear();
     }
     function handleWorkerMessage(event) {
       const data = event.data || {};
+      const pending = pendingRequests.get(data.id);
       switch (data.type) {
         case "output":
+          if (data.id !== void 0 && !pending) break;
+          pending?.diagnostics.push(data.text);
           appendCompilerOutput(data.text);
           break;
         case "error":
+          if (data.id !== void 0 && !pending) break;
+          pending?.diagnostics.push(data.text);
           appendCompilerError(data.text);
           break;
         case "result": {
-          const pending = pendingRequests.get(data.id);
           if (pending) {
             pendingRequests.delete(data.id);
-            pending.resolve(finalizeResult(data.result));
+            clearTimeout(pending.timer);
+            pending.resolve(finalizeResult(data.result, pending.diagnostics));
           }
           break;
         }
       }
     }
+    function restartWorker(candidate, message) {
+      if (worker !== candidate) return;
+      worker = null;
+      workerReady = false;
+      candidate.terminate();
+      failPendingRequests(message);
+      void (async () => {
+        await initializationPromise?.catch(() => {
+        });
+        await initializeRuntime();
+      })().catch((error) => appendCompilerError(error.message));
+    }
     function initializeWorker() {
       return new Promise((resolve, reject) => {
-        let candidate;
-        try {
-          candidate = new Worker(WORKER_SRC, { type: "module" });
-        } catch (error) {
-          reject(error);
-          return;
-        }
-        const handleInitMessage = (event) => {
+        const candidate = new Worker(WORKER_SRC, { type: "module" });
+        let stopped = false;
+        const fail = (message) => {
+          if (stopped) return;
+          stopped = true;
+          clearTimeout(timer);
+          if (worker === candidate) {
+            restartWorker(candidate, message);
+          } else {
+            candidate.terminate();
+            reject(new Error(message));
+          }
+        };
+        const timer = setTimeout(() => fail("Compiler worker startup timed out."), STARTUP_TIMEOUT);
+        candidate.addEventListener("message", (event) => {
+          if (stopped) return;
           const data = event.data || {};
           if (data.type === "ready") {
-            candidate.removeEventListener("message", handleInitMessage);
-            candidate.addEventListener("message", handleWorkerMessage);
-            candidate.addEventListener("error", (errorEvent) => {
-              failPendingRequests(
-                "Compiler worker failed: " + (errorEvent.message || "unknown error")
-              );
-              workerReady = false;
-              worker = null;
-              initializationPromise = null;
-              candidate.terminate();
-            });
+            if (worker === candidate) return;
+            clearTimeout(timer);
             worker = candidate;
             workerReady = true;
             resolve(candidate);
           } else if (data.type === "init-error") {
-            candidate.terminate();
-            reject(new Error(data.message));
+            fail(data.message);
           } else {
             handleWorkerMessage(event);
           }
-        };
-        candidate.addEventListener("message", handleInitMessage);
-        candidate.addEventListener("error", (errorEvent) => {
-          if (!workerReady) {
-            candidate.terminate();
-            reject(
-              new Error(errorEvent.message || "Compiler worker failed to load.")
-            );
-          }
         });
-        candidate.postMessage({ type: "init" });
+        candidate.addEventListener("error", (errorEvent) => {
+          fail(errorEvent.message || "Compiler worker failed.");
+        });
+        candidate.addEventListener("messageerror", () => fail("Invalid compiler worker message."));
+        try {
+          candidate.postMessage({ type: "init" });
+        } catch (error) {
+          fail(error.message);
+        }
       });
     }
     async function initializeInPageRuntime() {
-      if (isRuntimeReady(mrbcModule)) {
-        return mrbcModule;
-      }
       const moduleUrl = new URL(MRBC_MODULE_SRC, window.location.href).href;
       const moduleFactory = await loadMrbcFactory(moduleUrl);
       const moduleInstance = await moduleFactory({
         locateFile: (path) => "mrbc/" + path,
-        print: appendCompilerOutput,
-        printErr: appendCompilerError
+        print: (text) => {
+          if (text?.trim()) inPageDiagnostics?.push(text);
+          appendCompilerOutput(text);
+        },
+        printErr: (text) => {
+          if (text?.trim()) inPageDiagnostics?.push(text);
+          appendCompilerError(text);
+        }
       });
       if (!isRuntimeReady(moduleInstance)) {
         throw new Error("mrbc runtime did not expose the required API.");
       }
-      mrbcModule = moduleInstance;
-      return mrbcModule;
+      return moduleInstance;
     }
     async function initializeRuntime() {
       if (workerReady || isRuntimeReady(mrbcModule)) {
@@ -2873,20 +2931,37 @@
             );
           }
         }
-        await initializeInPageRuntime();
+        let timer;
+        try {
+          mrbcModule = await Promise.race([
+            initializeInPageRuntime(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("In-page compiler startup timed out.")), STARTUP_TIMEOUT);
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       })();
       try {
         return await initializationPromise;
-      } catch (error) {
+      } finally {
         initializationPromise = null;
-        throw error;
       }
     }
     function compileInWorker(rubyCode) {
       return new Promise((resolve) => {
         const id = nextRequestId++;
-        pendingRequests.set(id, { resolve });
-        worker.postMessage({ type: "compile", id, source: rubyCode });
+        const candidate = worker;
+        const timer = setTimeout(() => {
+          restartWorker(candidate, "Compiler request timed out.");
+        }, COMPILE_TIMEOUT);
+        pendingRequests.set(id, { resolve, timer, diagnostics: [] });
+        try {
+          candidate.postMessage({ type: "compile", id, source: rubyCode });
+        } catch (error) {
+          restartWorker(candidate, error.message);
+        }
       });
     }
     return {
@@ -2898,8 +2973,8 @@
         if (!isRuntimeReady(mrbcModule)) {
           try {
             await initializeRuntime();
-          } catch (_error) {
-            return notReadyResult();
+          } catch (error) {
+            return notReadyResult(error);
           }
         }
         if (workerReady) {
@@ -2908,7 +2983,14 @@
         if (!isRuntimeReady(mrbcModule)) {
           return notReadyResult();
         }
-        return finalizeResult(compileSource(mrbcModule, rubyCode));
+        inPageDiagnostics = [];
+        try {
+          return finalizeResult(compileSource(mrbcModule, rubyCode), inPageDiagnostics);
+        } catch (error) {
+          return finalizeResult({ error: error.message }, inPageDiagnostics);
+        } finally {
+          inPageDiagnostics = null;
+        }
       }
     };
   })();
@@ -2921,30 +3003,32 @@
   window.t = t;
   var isInitialized = false;
   function checkBrowserCompatibility() {
+    function canAccessStorage(name) {
+      try {
+        return Boolean(window[name]);
+      } catch {
+        return false;
+      }
+    }
     const features = {
-      webBluetooth: "bluetooth" in navigator,
       webAssembly: typeof WebAssembly !== "undefined",
-      localStorage: typeof localStorage !== "undefined",
-      sessionStorage: typeof sessionStorage !== "undefined"
+      localStorage: canAccessStorage("localStorage"),
+      sessionStorage: canAccessStorage("sessionStorage")
     };
     const missingFeatures = Object.entries(features).filter(([_, supported]) => !supported).map(([name, _]) => name);
     if (missingFeatures.length > 0) {
       showCompatibilityWarning(missingFeatures);
-      return false;
     }
-    return true;
   }
   function showCompatibilityWarning(missingFeatures) {
     const warningDiv = document.getElementById("compatibility-warning");
     if (!warningDiv) return;
     const featureKeyMap = {
-      webBluetooth: "compatibility.feature.webBluetooth",
       webAssembly: "compatibility.feature.webAssembly",
       localStorage: "compatibility.feature.localStorage",
       sessionStorage: "compatibility.feature.sessionStorage"
     };
     const fallbackNames = {
-      webBluetooth: "Web Bluetooth API",
       webAssembly: "WebAssembly",
       localStorage: "Local Storage",
       sessionStorage: "Session Storage"
@@ -3004,16 +3088,13 @@
       await I18n.init();
       updateLoadingMessage(t("loading.setup") || "Setting up...");
       setupLanguageSelector();
-      if (!checkBrowserCompatibility()) {
-        hideLoadingOverlay();
-        return;
-      }
+      checkBrowserCompatibility();
       EventBus.on("COMPILER:OUTPUT", ({ message }) => {
         UIManager.appendToConsole(message);
       });
       updateLoadingMessage(t("loading.compiler") || "Loading compiler...");
-      const compilerInit = Compiler.initialize();
-      compilerInit.catch(() => {
+      const compilerInit = Compiler.initialize().catch((error) => {
+        ErrorHandler.report(error, "Compiler");
       });
       if (new URLSearchParams(window.location.search).get("debug") === "ble") {
         Logger.setLevel("debug");
@@ -3024,16 +3105,17 @@
       ErrorHandler.flush();
       setupEventWiring();
       setupPageLifecycle();
-      const available = await BLEProtocol.checkAvailability();
+      let availabilityChanged = false;
       BLEProtocol.subscribeAvailability((isNowAvailable) => {
+        availabilityChanged = true;
         EventBus.emit("BLE:AVAILABILITY_CHANGED", { available: isNowAvailable });
         if (!isNowAvailable && BLEStateMachine.getState() !== BLEState.DISCONNECTED) {
           BLEStateMachine.cleanup();
         }
       });
-      if (!available) {
-        UIManager.updateConnectionStatus("unavailable");
-      }
+      void BLEProtocol.checkAvailability().then((available) => {
+        if (!availabilityChanged) EventBus.emit("BLE:AVAILABILITY_CHANGED", { available });
+      });
       UIManager.refreshKnownDevices().catch((err) => {
         Logger.scope("main").warn(
           "refreshKnownDevices failed on startup:",
@@ -3141,6 +3223,7 @@
       });
     });
     EventBus.on("BLE:CONNECT_FAILED", ({ error }) => {
+      UIManager.updateConnectionStatus(BLEStateMachine.getState().toLowerCase());
       if (error.name === "NotFoundError") {
         UIManager.appendToConsole("Connection cancelled: No device selected");
       } else {
@@ -3148,9 +3231,7 @@
       }
     });
     EventBus.on("BLE:AVAILABILITY_CHANGED", ({ available }) => {
-      UIManager.updateConnectionStatus(
-        available ? "disconnected" : "unavailable"
-      );
+      UIManager.setBluetoothAvailable(available);
     });
     EventBus.on("BLE:DEVICE_FORGOTTEN", () => {
       UIManager.refreshKnownDevices().catch((err) => {
@@ -3207,15 +3288,11 @@
     selector.addEventListener("change", function(e) {
       I18n.setLanguage(e.target.value);
     });
-    let isReloadingReference = false;
-    document.addEventListener("languageChanged", async function() {
-      if (isReloadingReference) return;
-      isReloadingReference = true;
-      try {
-        await BoardManager.reloadReferenceForLanguage();
-      } finally {
-        isReloadingReference = false;
-      }
+    document.addEventListener("languageChanged", () => {
+      UIManager.renderConnectionStatus();
+      HistoryManager.render();
+      void UIManager.refreshKnownDevices();
+      void BoardManager.reloadReferenceForLanguage();
     });
   }
   window.addEventListener("DOMContentLoaded", () => {

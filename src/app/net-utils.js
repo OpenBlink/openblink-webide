@@ -79,7 +79,6 @@ export const NetUtils = (function () {
 
       try {
         const response = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeoutId);
 
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}: ${url}`);
@@ -102,9 +101,8 @@ export const NetUtils = (function () {
 
         return result;
       } catch (error) {
-        clearTimeout(timeoutId);
         lastError =
-          error.name === "AbortError"
+          controller.signal.aborted
             ? new Error(`Request timeout after ${timeout}ms: ${url}`)
             : error;
 
@@ -113,11 +111,14 @@ export const NetUtils = (function () {
           lastError.message,
         );
 
-        if (attempt < maxAttempts - 1) {
-          const delay =
-            Config.timeouts.fetchRetryInitialDelay * Math.pow(2, attempt);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      if (attempt < maxAttempts - 1) {
+        const delay =
+          Config.timeouts.fetchRetryInitialDelay * Math.pow(2, attempt);
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
 

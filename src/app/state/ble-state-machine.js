@@ -32,6 +32,7 @@ export const BLEStateMachine = (function () {
 
   // ── BLE resources ───────────────────────────────────────────────────────
   let connectedDevice = null;
+  let reconnectingDeviceId = null;
   let programCharacteristic = null;
   let negotiatedMtuCharacteristic = null;
   let consoleCharacteristic = null;
@@ -40,18 +41,17 @@ export const BLEStateMachine = (function () {
   // ── Reconnect ───────────────────────────────────────────────────────────
   let reconnectAttempts = 0;
   let reconnectHandle = null;
-  let userInitiatedDisconnect = false;
   let connectAbortController = null;
   let transferAbortController = null;
+  let connectionGeneration = 0;
+  let transferGeneration = 0;
 
   // ── Heartbeat ───────────────────────────────────────────────────────────
   let heartbeatTimer = null;
+  let heartbeatInFlight = false;
 
   // ── GATT poller ─────────────────────────────────────────────────────────
   let pollTimer = null;
-
-  // ── Cleanup guard ───────────────────────────────────────────────────────
-  let cleanedUp = false;
 
   // ── Helpers ─────────────────────────────────────────────────────────────
 
@@ -74,15 +74,18 @@ export const BLEStateMachine = (function () {
   // ── Heartbeat ────────────────────────────────────────────────────────────
 
   async function sendHeartbeat() {
-    if (!negotiatedMtuCharacteristic || state !== BLEState.CONNECTED) return;
+    if (heartbeatInFlight || !negotiatedMtuCharacteristic || state !== BLEState.CONNECTED) return;
+    const generation = connectionGeneration;
+    heartbeatInFlight = true;
     try {
       await BLECommandQueue.enqueueRead(negotiatedMtuCharacteristic, {
         label: "heartbeat",
         timeout: Config.timeouts.bleRead,
       });
     } catch (err) {
-      // If GATT disconnection error, detect lost connection and trigger reconnection
+      if (generation !== connectionGeneration) return;
       if (
+        err.name === "TimeoutError" ||
         err.message.includes("disconnected") ||
         err.message.includes("GATT Server is disconnected") ||
         err.name === "NotSupportedError" ||
@@ -98,6 +101,8 @@ export const BLEStateMachine = (function () {
       } else {
         log.warn("Heartbeat failed:", err.message);
       }
+    } finally {
+      if (generation === connectionGeneration) heartbeatInFlight = false;
     }
   }
 
@@ -144,13 +149,13 @@ export const BLEStateMachine = (function () {
 
   // ── Resource cleanup ─────────────────────────────────────────────────────
 
-  function cleanupResources() {
-    if (cleanedUp) return;
-    cleanedUp = true;
-
+  function cleanupResources(reason) {
+    connectionGeneration++;
+    transferGeneration++;
     stopHeartbeat();
     stopPoller();
-    BLECommandQueue.clear({ reason: "cleanup" });
+    heartbeatInFlight = false;
+    BLECommandQueue.clear({ reason });
 
     if (reconnectHandle) {
       reconnectHandle.cancel();
@@ -174,32 +179,27 @@ export const BLEStateMachine = (function () {
       transferAbortController = null;
     }
 
-    userInitiatedDisconnect = false;
     reconnectAttempts = 0;
     connectedDevice = null;
+    reconnectingDeviceId = null;
     programCharacteristic = null;
     negotiatedMtuCharacteristic = null;
     consoleCharacteristic = null;
     negotiatedMTU = Config.ble.defaultMTU;
   }
 
-  function _resetCleanupGuard() {
-    cleanedUp = false;
-  }
-
   // ── Disconnect handler ───────────────────────────────────────────────────
 
   function handleDisconnect(event) {
     const device = event.target;
+    if (device !== connectedDevice ||
+        (state !== BLEState.CONNECTED && state !== BLEState.TRANSFERRING)) return;
 
-    if (userInitiatedDisconnect) {
-      cleanupResources();
-      transition(BLEState.DISCONNECTED, { reason: "user" });
-      _emit("BLE:DISCONNECTED", { reason: "user" });
-      return;
-    }
-
-    // Count reconnect attempts regardless of current state (fixes TRANSFERRING bug)
+    const consoleChar = consoleCharacteristic;
+    cleanupResources("connection lost");
+    BLEConnection.tearDown(device, consoleChar);
+    reconnectingDeviceId = device.id;
+    connectAbortController = new AbortController();
     _tryReconnect(device, "max_reconnects");
   }
 
@@ -212,12 +212,14 @@ export const BLEStateMachine = (function () {
    * @param {string} failReason - Reason reported when attempts are exhausted
    */
   function _tryReconnect(device, failReason) {
+    const generation = connectionGeneration;
     if (reconnectAttempts < Config.retries.bleReconnectMaxAttempts) {
       reconnectAttempts++;
       transition(BLEState.RECONNECTING, {
         attempt: reconnectAttempts,
         maxAttempts: Config.retries.bleReconnectMaxAttempts,
       });
+      if (generation !== connectionGeneration) return;
       _emit("BLE:RECONNECTING", {
         attempt: reconnectAttempts,
         maxAttempts: Config.retries.bleReconnectMaxAttempts,
@@ -225,9 +227,11 @@ export const BLEStateMachine = (function () {
           Config.timeouts.bleReconnectInitialDelay *
           Math.pow(2, reconnectAttempts - 1),
       });
-      _scheduleReconnect(device, reconnectAttempts);
+      if (generation === connectionGeneration) {
+        _scheduleReconnect(device, reconnectAttempts);
+      }
     } else {
-      cleanupResources();
+      cleanupResources(failReason);
       transition(BLEState.DISCONNECTED, { reason: failReason });
       _emit("BLE:DISCONNECTED", { reason: failReason });
       _emit("BLE:RECONNECT_FAILED", {
@@ -242,6 +246,7 @@ export const BLEStateMachine = (function () {
 
   function _applyConnectionResult(result) {
     connectedDevice = result.device;
+    reconnectingDeviceId = null;
     programCharacteristic = result.programChar;
     negotiatedMtuCharacteristic = result.mtuChar;
     consoleCharacteristic = result.consoleChar;
@@ -256,9 +261,9 @@ export const BLEStateMachine = (function () {
     startHeartbeat();
     startPoller();
     reconnectAttempts = 0;
-    _resetCleanupGuard();
+    const generation = connectionGeneration;
     transition(BLEState.CONNECTED, { deviceName });
-    _emit("BLE:CONNECTED", { deviceName });
+    if (generation === connectionGeneration) _emit("BLE:CONNECTED", { deviceName });
   }
 
   function _scheduleReconnect(device, attempt) {
@@ -266,20 +271,25 @@ export const BLEStateMachine = (function () {
       reconnectHandle.cancel();
       reconnectHandle = null;
     }
-    const signal = connectAbortController
-      ? connectAbortController.signal
-      : undefined;
+    const generation = connectionGeneration;
+    const signal = connectAbortController.signal;
     reconnectHandle = BLEConnection.scheduleReconnect(
       device,
       attempt,
       signal,
       _onConsoleMessage,
       (result) => {
+        if (generation !== connectionGeneration || state !== BLEState.RECONNECTING) {
+          BLEConnection.tearDown(result.device, result.consoleChar);
+          return;
+        }
         reconnectHandle = null;
+        connectAbortController = null;
         _applyConnectionResult(result);
         _afterConnected(device.name);
       },
       (_err) => {
+        if (generation !== connectionGeneration) return;
         reconnectHandle = null;
         _tryReconnect(device, "reconnect_failed");
       },
@@ -323,12 +333,12 @@ export const BLEStateMachine = (function () {
     },
 
     /**
-     * Return the id of the currently-connected BluetoothDevice, or null.
+     * Return the id of the connected or reconnecting BluetoothDevice, or null.
      * Used by BLEKnownDevices.forget() to detect if the device to forget is active.
      * @returns {string|null}
      */
     getConnectedDeviceId() {
-      return connectedDevice ? connectedDevice.id : null;
+      return connectedDevice?.id ?? reconnectingDeviceId;
     },
 
     /**
@@ -340,32 +350,30 @@ export const BLEStateMachine = (function () {
     async connect(opts) {
       if (state !== BLEState.DISCONNECTED) return;
 
-      transition(BLEState.CONNECTING);
-      userInitiatedDisconnect = false;
-      reconnectAttempts = 0;
-      _resetCleanupGuard();
-
+      const generation = ++connectionGeneration;
       connectAbortController = new AbortController();
       const signal = connectAbortController.signal;
-      let device = null;
+      transition(BLEState.CONNECTING);
 
       try {
-        device =
+        signal.throwIfAborted();
+        const device =
           opts && opts.device ? opts.device : await BLEProtocol.requestDevice();
         const result = await BLEConnection.establish(
           device,
           signal,
           _onConsoleMessage,
         );
+        if (generation !== connectionGeneration) {
+          BLEConnection.tearDown(result.device, result.consoleChar);
+          return;
+        }
         connectAbortController = null;
         _applyConnectionResult(result);
         _afterConnected(device.name);
       } catch (error) {
-        connectAbortController = null;
-        if (device?.gatt?.connected) {
-          await BLEConnection.tearDown(device).catch(() => {});
-        }
-        cleanupResources();
+        if (generation !== connectionGeneration) return;
+        cleanupResources("connect failed");
         transition(BLEState.DISCONNECTED, { error });
         _emit("BLE:CONNECT_FAILED", { error });
       }
@@ -379,42 +387,19 @@ export const BLEStateMachine = (function () {
       if (state === BLEState.DISCONNECTED || state === BLEState.DISCONNECTING)
         return;
 
-      userInitiatedDisconnect = true;
-      reconnectAttempts = Config.retries.bleReconnectMaxAttempts;
-
-      if (connectAbortController) {
-        connectAbortController.abort();
-        connectAbortController = null;
+      const device = connectedDevice;
+      const consoleChar = consoleCharacteristic;
+      const disconnected = device?.gatt?.connected
+        ? BLEConnection.awaitDisconnect(device, Config.timeouts.bleDisconnect)
+        : null;
+      cleanupResources("user disconnect");
+      const generation = connectionGeneration;
+      transition(BLEState.DISCONNECTING);
+      BLEConnection.tearDown(device, consoleChar);
+      if (disconnected && await disconnected === "timeout") {
+        log.warn("GATT disconnect event not received within timeout");
       }
-
-      if (transferAbortController) {
-        transferAbortController.abort();
-        transferAbortController = null;
-      }
-
-      if (
-        connectedDevice &&
-        connectedDevice.gatt &&
-        connectedDevice.gatt.connected
-      ) {
-        transition(BLEState.DISCONNECTING);
-        await BLEConnection.tearDown(connectedDevice, consoleCharacteristic);
-        const outcome = await BLEConnection.awaitDisconnect(
-          connectedDevice,
-          Config.timeouts.bleDisconnect,
-        );
-        if (outcome === "timeout") {
-          log.warn(
-            "disconnect: event not received within timeout, forcing cleanup",
-          );
-        }
-      }
-
-      // Guard: handleDisconnect may have already run during awaitDisconnect
-      // (gattserverdisconnected arrived before timeout). In that case the
-      // state is already DISCONNECTED and cleanupResources was already called.
-      if (state !== BLEState.DISCONNECTED) {
-        cleanupResources();
+      if (generation === connectionGeneration) {
         transition(BLEState.DISCONNECTED, { reason: "user" });
         _emit("BLE:DISCONNECTED", { reason: "user" });
       }
@@ -428,13 +413,16 @@ export const BLEStateMachine = (function () {
         throw new Error("Not connected");
       }
       const buffer = BLEProtocol.buildResetCommand();
+      const generation = connectionGeneration;
       try {
         await BLECommandQueue.enqueueWrite(programCharacteristic, buffer, {
           label: "resetCmd",
           mode: "response",
         });
-        _emit("BLE:RESET_SENT", {});
+        if (generation === connectionGeneration) _emit("BLE:RESET_SENT", {});
       } catch (error) {
+        if (generation !== connectionGeneration) return;
+        if (error.name === "TimeoutError") handleDisconnect({ target: connectedDevice });
         _emit("BLE:RESET_FAILED", { error });
         // Don't throw error to prevent unhandled promise rejection in UI
         log.warn("Reset command failed:", error.message);
@@ -449,13 +437,16 @@ export const BLEStateMachine = (function () {
         throw new Error("Not connected");
       }
       const buffer = BLEProtocol.buildReloadCommand();
+      const generation = connectionGeneration;
       try {
         await BLECommandQueue.enqueueWrite(programCharacteristic, buffer, {
           label: "reloadCmd",
           mode: "response",
         });
-        _emit("BLE:RELOAD_SENT", {});
+        if (generation === connectionGeneration) _emit("BLE:RELOAD_SENT", {});
       } catch (error) {
+        if (generation !== connectionGeneration) return;
+        if (error.name === "TimeoutError") handleDisconnect({ target: connectedDevice });
         _emit("BLE:RELOAD_FAILED", { error });
         // Don't throw error to prevent unhandled promise rejection in UI
         log.warn("Reload command failed:", error.message);
@@ -473,23 +464,24 @@ export const BLEStateMachine = (function () {
         throw new Error("Not connected");
       }
 
-      transition(BLEState.TRANSFERRING);
-      stopHeartbeat();
-      _emit("BLE:TRANSFER_STARTED", {});
-
+      const connection = connectionGeneration;
+      const transfer = ++transferGeneration;
       transferAbortController = new AbortController();
       const signal = transferAbortController.signal;
+      const isCurrent = () =>
+        connection === connectionGeneration && transfer === transferGeneration;
+      transition(BLEState.TRANSFERRING);
+      stopHeartbeat();
+      if (isCurrent()) _emit("BLE:TRANSFER_STARTED", {});
 
-      const progressProxy = onProgress
-        ? (sent, total) => {
-            onProgress(sent, total);
-            _emit("BLE:TRANSFER_PROGRESS", { sent, total });
-          }
-        : (sent, total) => {
-            _emit("BLE:TRANSFER_PROGRESS", { sent, total });
-          };
+      const progressProxy = (sent, total) => {
+        if (!isCurrent()) return;
+        onProgress?.(sent, total);
+        if (isCurrent()) _emit("BLE:TRANSFER_PROGRESS", { sent, total });
+      };
 
       try {
+        signal.throwIfAborted();
         await BLETransfer.run(
           programCharacteristic,
           bytecode,
@@ -499,24 +491,26 @@ export const BLEStateMachine = (function () {
           progressProxy,
         );
 
+        signal.throwIfAborted();
+        if (!connectedDevice.gatt.connected) throw new Error("GATT disconnected during transfer");
         transition(BLEState.CONNECTED);
-        _emit("BLE:TRANSFER_COMPLETE", {});
+        if (isCurrent()) _emit("BLE:TRANSFER_COMPLETE", {});
       } catch (error) {
+        if (!isCurrent()) throw error;
         if (
-          !connectedDevice ||
-          !connectedDevice.gatt ||
-          !connectedDevice.gatt.connected
+          error.name === "TimeoutError" || !connectedDevice.gatt.connected
         ) {
-          transition(BLEState.DISCONNECTED, { reason: "transfer_error" });
-          _emit("BLE:DISCONNECTED", { reason: "transfer_error" });
+          handleDisconnect({ target: connectedDevice });
         } else {
           transition(BLEState.CONNECTED);
         }
         _emit("BLE:TRANSFER_FAILED", { error });
         throw error;
       } finally {
-        transferAbortController = null;
-        if (state === BLEState.CONNECTED) startHeartbeat();
+        if (isCurrent()) {
+          transferAbortController = null;
+          if (state === BLEState.CONNECTED) startHeartbeat();
+        }
       }
     },
 
@@ -546,7 +540,10 @@ export const BLEStateMachine = (function () {
      * Full cleanup for page unload.
      */
     cleanup() {
-      cleanupResources();
+      const device = connectedDevice;
+      const consoleChar = consoleCharacteristic;
+      cleanupResources("cleanup");
+      BLEConnection.tearDown(device, consoleChar);
       if (state !== BLEState.DISCONNECTED) {
         transition(BLEState.DISCONNECTED, { reason: "cleanup" });
       }

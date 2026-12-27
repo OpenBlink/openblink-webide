@@ -14,6 +14,8 @@ class BoardLoader {
     this.currentBoard = null;
     this.currentBoardId = null;
     this.loadedScripts = [];
+    this.scriptLoads = new Map();
+    this.generation = 0;
 
     // Available boards registry - populated from board configs
     this.availableBoards = [];
@@ -25,13 +27,9 @@ class BoardLoader {
    * @returns {Promise} Resolves when script is loaded
    */
   loadScript(path) {
-    return new Promise((resolve, reject) => {
-      const existingScript = document.querySelector(`script[src="${path}"]`);
-      if (existingScript) {
-        resolve();
-        return;
-      }
+    if (this.scriptLoads.has(path)) return this.scriptLoads.get(path);
 
+    const load = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = path;
       script.onload = () => {
@@ -39,10 +37,14 @@ class BoardLoader {
         resolve();
       };
       script.onerror = () => {
+        script.remove();
+        this.scriptLoads.delete(path);
         reject(new Error(`Failed to load script: ${path}`));
       };
       document.head.appendChild(script);
     });
+    this.scriptLoads.set(path, load);
+    return load;
   }
 
   /**
@@ -55,6 +57,7 @@ class BoardLoader {
       }
     }
     this.loadedScripts = [];
+    this.scriptLoads.clear();
   }
 
   /**
@@ -65,7 +68,6 @@ class BoardLoader {
   async loadBoard(boardPath) {
     await this.loadScript(`${boardPath}/board-config.js`);
     await this.loadScript(`${boardPath}/ui-components.js`);
-    await this.loadScript(`${boardPath}/api-definitions.js`);
   }
 
   /**
@@ -85,8 +87,10 @@ class BoardLoader {
       this.cleanupBoard(uiContainer);
     }
 
+    const generation = ++this.generation;
     try {
       await this.loadBoard(boardInfo.path);
+      if (generation !== this.generation) return false;
 
       this.currentBoard = window.BOARD_CONFIG;
       this.currentBoardId = boardId;
@@ -107,7 +111,8 @@ class BoardLoader {
    * @param {HTMLElement} uiContainer - Container for board UI
    */
   cleanupBoard(uiContainer) {
-    if (typeof window.cleanupBoardUI === "function" && uiContainer) {
+    this.generation++;
+    if (uiContainer && typeof window.cleanupBoardUI === "function") {
       window.cleanupBoardUI(uiContainer);
     }
 

@@ -76,11 +76,21 @@ MRuby.each_target do |target|
   next unless target.name == 'emscripten'
 
   public_html_mrbc = File.expand_path('public_html/mrbc', __dir__)
-  task all: "#{public_html_mrbc}/mrbc.js"
+  compiler_js = "#{target.build_dir}/bin/mrbc.js"
+  compiler_wasm = "#{target.build_dir}/bin/mrbc.wasm"
 
-  file "#{public_html_mrbc}/mrbc.js" => "#{target.build_dir}/bin/mrbc.js" do |t|
-    FileUtils.mkdir_p(File.dirname(t.name))
-    FileUtils.cp("#{target.build_dir}/bin/mrbc.js", t.name)
-    FileUtils.cp("#{target.build_dir}/bin/mrbc.wasm", "#{public_html_mrbc}/mrbc.wasm")
+  file compiler_wasm => compiler_js do
+    # The vendor linker emits both files when it builds mrbc.js.
+    Rake::Task[compiler_js].execute unless File.exist?(compiler_wasm)
+  end
+
+  [compiler_js, compiler_wasm].each do |output|
+    published = File.join(public_html_mrbc, File.basename(output))
+    task all: published
+
+    file published => [compiler_wasm, output].uniq do
+      FileUtils.mkdir_p(public_html_mrbc)
+      FileUtils.cp(output, published)
+    end
   end
 end
