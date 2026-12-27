@@ -971,6 +971,7 @@
     let previousState = null;
     let eventBus = null;
     let connectedDevice = null;
+    let reconnectingDeviceId = null;
     let programCharacteristic = null;
     let negotiatedMtuCharacteristic = null;
     let consoleCharacteristic = null;
@@ -1081,6 +1082,7 @@
       }
       reconnectAttempts = 0;
       connectedDevice = null;
+      reconnectingDeviceId = null;
       programCharacteristic = null;
       negotiatedMtuCharacteristic = null;
       consoleCharacteristic = null;
@@ -1092,6 +1094,7 @@
       const consoleChar = consoleCharacteristic;
       cleanupResources("connection lost");
       BLEConnection.tearDown(device, consoleChar);
+      reconnectingDeviceId = device.id;
       connectAbortController = new AbortController();
       _tryReconnect(device, "max_reconnects");
     }
@@ -1126,6 +1129,7 @@
     }
     function _applyConnectionResult(result) {
       connectedDevice = result.device;
+      reconnectingDeviceId = null;
       programCharacteristic = result.programChar;
       negotiatedMtuCharacteristic = result.mtuChar;
       consoleCharacteristic = result.consoleChar;
@@ -1201,12 +1205,12 @@
         return negotiatedMTU;
       },
       /**
-       * Return the id of the currently-connected BluetoothDevice, or null.
+       * Return the id of the connected or reconnecting BluetoothDevice, or null.
        * Used by BLEKnownDevices.forget() to detect if the device to forget is active.
        * @returns {string|null}
        */
       getConnectedDeviceId() {
-        return connectedDevice ? connectedDevice.id : null;
+        return connectedDevice?.id ?? reconnectingDeviceId;
       },
       /**
        * Connect to a BLE device.

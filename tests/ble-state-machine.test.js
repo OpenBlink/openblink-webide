@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Config } from "../src/app/config.js";
 import { BLEConnection } from "../src/app/state/ble-connection.js";
+import { BLEKnownDevices } from "../src/app/state/ble-known-devices.js";
 import { BLEStateMachine as ble } from "../src/app/state/ble-state-machine.js";
 import { BLETransfer } from "../src/app/state/ble-transfer.js";
 
@@ -128,6 +129,24 @@ describe("BLE lifecycle", () => {
     expect([ble.getState(), gatt.connected]).toEqual(["DISCONNECTED", false]);
     expect(emit.mock.calls.filter(([name]) => name === "BLE:CONNECTED")).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels reconnect only when forgetting the device being retried", async () => {
+    const { device, gatt } = fakeGATT();
+    device.forget = vi.fn(async () => {});
+    await ble.connect({ device });
+    gatt.disconnect();
+
+    const other = { id: "other", forget: vi.fn(async () => {}) };
+    await BLEKnownDevices.forget(other);
+    expect(ble.getState()).toBe("RECONNECTING");
+
+    await BLEKnownDevices.forget(device);
+    expect(device.forget).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(Config.timeouts.bleReconnectInitialDelay);
+    expect(gatt.connect).toHaveBeenCalledOnce();
+    expect(ble.getState()).toBe("DISCONNECTED");
+    expect(ble.getConnectedDeviceId()).toBeNull();
   });
 
   it("uses DISCONNECTING and catches a synchronous disconnect during transfer", async () => {
